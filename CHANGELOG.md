@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Anthropic API usage: fast-mode calls in the newest hours.** Anthropic's hourly report
+  splits usage at most five ways and Nightglass asked for six, which is why that estimate
+  never came through before v3.0.8. That version got it without the split by speed, so
+  fast-mode calls counted at the standard price until they were billed. Now the region is
+  the split left out (US-only inference costs 10% more), and fast-mode calls are estimated
+  at the fast price. Hours of API usage also no longer count as messages without an effort
+  level in the Models table.
+
 ## v3.0.8 — Opus 5.6, Sonnet 5.6 and the latest Codex
 
 - **Opus 5.6 and Sonnet 5.6 have their own prices** (Anthropic released both on December 21):

@@ -24,7 +24,8 @@
 #   L  the archive seals an API day only once billed covers ALL of it.
 #   M  refused while the live home IS ~/.pulse.
 #   R  the hourly report's split by speed: asked for with the fast-mode beta
-#      header, a report that refuses it (400) is read without (and not asked
+#      header and never with more than the five splits the report takes; a
+#      report that refuses it (400) is read by region instead (and not asked
 #      again this session); Anthropic's own reason for a refused read reaches
 #      the payload and the log, cleaned, never with a key in it.
 # Owns ports 5161 (mock) + 5162–5164 (servers); fails fast if one is busy.
@@ -133,7 +134,8 @@ else
 fi
 [ "$(J "$TMP/m1.json" 'j.groups.usage+"|"+j.groups.cost')" = "api_key_id,model,product|api_key_id,cost_type,model,product" ] \
   && pass "B: analytics grouped by product × model × api_key_id (+ cost_type)" || fail "B: groups $(J "$TMP/m1.json" 'j.groups')"
-J "$TMP/m1.json" 'j.groups.messages' | grep -q 'context_window' && pass "B: hourly report grouped incl. context_window" || fail "B: report groups $(J "$TMP/m1.json" 'j.groups')"
+[ "$(J "$TMP/m1.json" 'j.groups.messages+"/"+j.tooManySplits')" = "api_key_id,context_window,model,service_tier,speed/0" ] \
+  && pass "B: hourly report split five ways, its maximum (speed + context_window among them)" || fail "B: report groups $(J "$TMP/m1.json" 'j.groups') ($(J "$TMP/m1.json" 'j.tooManySplits') refused)"
 [ "$(J "$TMP/m1.json" 'j.usage > 3 && j.cost > 3 && j.report >= 2')" = "true" ] && pass "B: every series paged (usage $(J "$TMP/m1.json" 'j.usage'), cost $(J "$TMP/m1.json" 'j.cost'), report $(J "$TMP/m1.json" 'j.report'))" \
   || fail "B: request counts $(cat "$TMP/m1.json")"
 J "$TMP/m1.json" 'j.ranges.filter(r=>r.startsWith("usage:")).length' > "$TMP/n"; [ "$(cat "$TMP/n")" -ge 3 ] && pass "B: the 90-day backfill is split into <= 31-day requests" || fail "B: ranges $(J "$TMP/m1.json" 'j.ranges')"
@@ -426,13 +428,18 @@ summary "$TMP/ra2.json"
 [ "$(J "$TMP/ra.json" 'String(j.anthropicApi.estimateError)')/$(apicost "$TMP/ra2.json")/$(stat speedNoBeta)" = "null/81.135/0" ] \
   && pass "R: split by speed with the fast-mode beta header: a fast hour is estimated at the fast price (+\$40)" \
   || fail "R: fast row: $(J "$TMP/ra.json" 'j.anthropicApi.estimateError') / $(apicost "$TMP/ra2.json") / $(stat speedNoBeta) request(s) without the header"
+# An estimated row is an hour, not a message: it must not show up as "1 fast-mode message", nor as a message without an effort level.
+RS='j.periods.map(p=>Object.values(p.byModel)).flat().concat(j.periods.map(p=>p.bySource["anthropic-api"]).filter(Boolean))'
+[ "$(J "$TMP/ra2.json" "$RS.filter(m=>m.speeds.fast).length")/$(J "$TMP/ra2.json" 'j.periods.map(p=>p.bySource["anthropic-api"]).filter(s=>s&&s.cost>0&&!Object.keys(s.speeds).length).length>0')" = "0/true" ] \
+  && pass "R: ...and is no fast-mode message in the by-model and by-source rows" \
+  || fail "R: speeds: $(J "$TMP/ra2.json" "JSON.stringify($RS.map(m=>m.speeds))" | cut -c1-300)"
 curl -s "http://127.0.0.1:$MPORT/__mode?set=nospeed" > /dev/null
 curl -s "http://127.0.0.1:$MPORT/__reset" > /dev/null
 post "$B/api/anthropic-api/enable" > "$TMP/rb.json"
 summary "$TMP/rb2.json"
-[ "$(J "$TMP/rb.json" 'j.anthropicApi.status+"/"+j.anthropicApi.estimateError')/$(apicost "$TMP/rb2.json")" = "ok/null/61.135" ] \
-  && pass "R: a report that refuses the split is read without it (the fast hour at the standard price, +\$20)" \
-  || fail "R: refused split: $(J "$TMP/rb.json" '[j.anthropicApi.status,j.anthropicApi.estimateError]') / $(apicost "$TMP/rb2.json")"
+[ "$(J "$TMP/rb.json" 'j.anthropicApi.status+"/"+j.anthropicApi.estimateError')/$(apicost "$TMP/rb2.json")/$(stat groups.messages)" = "ok/null/63.135/api_key_id,context_window,inference_geo,model,service_tier" ] \
+  && pass "R: a report that refuses the split is read by region instead (the fast, US-only hour at the standard price x 1.1, +\$22)" \
+  || fail "R: refused split: $(J "$TMP/rb.json" '[j.anthropicApi.status,j.anthropicApi.estimateError]') / $(apicost "$TMP/rb2.json") / $(stat groups.messages)"
 grep -q 'refused the split by speed (HTTP 400: group_by: speed is not available for this organization);' "$TMP/server5.log" \
   && pass "R: ...and the log says so, with Anthropic's reason" || fail "R: log: $(grep 'anthropic api' "$TMP/server5.log" | tail -3)"
 # Every further payload reads the estimates again (interval 0): without asking for the split.

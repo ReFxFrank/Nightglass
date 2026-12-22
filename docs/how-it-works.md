@@ -347,7 +347,8 @@ They become the source *Anthropic API* in the totals, charts, By source, exports
   price**, marked *est*. Each hour is replaced by its billed figure once Anthropic covers
   it, never counted twice. Estimates count no requests. Fast-mode calls are estimated at the
   fast price; where the organization's report doesn't split usage by speed, at the standard
-  price until they're billed.
+  price until they're billed. The 10% extra for US-only inference is usually missing from an
+  estimate: the report splits usage at most five ways.
 - **No double counting with Claude Code.** Claude Code usage on the organization is
   already counted from this PC's logs, so billed rows Anthropic labels as Claude Code (or
   Cowork) are left out, and so are billed rows Anthropic can't attribute to a product. The

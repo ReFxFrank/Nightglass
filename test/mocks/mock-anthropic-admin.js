@@ -12,7 +12,8 @@
 // User-Agent seen, paging violations (a page request whose other params
 // changed), group_by sets seen, every requested range, and speedNoBeta (the
 // hourly report asked to split by speed without the fast-mode beta header:
-// answered 400) + speedRefused (the same split refused in mode nospeed).
+// answered 400) + speedRefused (the same split refused in mode nospeed) +
+// tooManySplits (more than the real report's five group_by values: 400).
 // Control: /__reset, /__mode?set=ok|401|429|500|report403|nocursor|a400|endless|endlessRecent|
 //   fastrow|nospeed|r400|r400html|r400reset[&delay=ms],
 // /__refreshed?hoursAgo=N|null (data_refreshed_at; null = no export yet: empty
@@ -22,7 +23,7 @@
 //   a400           analytics answers 400 (e.g. HIPAA readiness)
 //   endless        analytics usage pages never end (fresh cursor each time)
 //   endlessRecent  the same, only for ranges starting within the last 40 days
-//   fastrow        the hourly report also holds one fast-mode row (hour B)
+//   fastrow        the hourly report also holds one fast-mode, US-only row (hour B)
 //   nospeed        the same row, but the report answers 400 to a split by speed
 //   r400           the hourly report always answers 400, its reason echoing the key
 //                  and another one with an invisible character inside
@@ -40,7 +41,7 @@ let refreshedHoursAgo = 20; // data_refreshed_at = T0 - this (null: no export ye
 let mode = 'ok';
 let delayMs = 0;
 const zero = () => ({ total: 0, usage: 0, cost: 0, report: 0, other: 0, keyInUrl: 0, badAuth: 0, missingBeta: 0,
-  missingVersion: 0, pageViolations: 0, speedNoBeta: 0, speedRefused: 0, ua: '', groups: {}, ranges: [] });
+  missingVersion: 0, pageViolations: 0, speedNoBeta: 0, speedRefused: 0, tooManySplits: 0, ua: '', groups: {}, ranges: [] });
 let stats = zero();
 
 const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -89,8 +90,9 @@ function reportResults(h) {
     R({ model: 'claude-sonnet-5-5', api_key_id: 'apikey_mixed', output_tokens: 1000000 }), // key also used by Claude Code: withheld
     R({ model: 'claude-sonnet-5-5', api_key_id: null, output_tokens: 1000000 }), // no key: withheld
     R({ model: 'claude-sonnet-5-5', api_key_id: 'apikey_new', output_tokens: 1000000 }), // never billed yet: withheld
-    // fast mode: $40 where the report splits by speed, else $20 (standard)
-    ...(mode === 'fastrow' || mode === 'nospeed' ? [R({ model: 'claude-opus-5-5', api_key_id: 'apikey_app', output_tokens: 1000000, speed: 'fast' })] : []),
+    // fast mode, US-only: $40 where the report splits by speed, $22 ($20 x 1.1)
+    // where it splits by region instead
+    ...(mode === 'fastrow' || mode === 'nospeed' ? [R({ model: 'claude-opus-5-5', api_key_id: 'apikey_app', output_tokens: 1000000, speed: 'fast', inference_geo: 'us' })] : []),
   ];
   return [];
 }
@@ -126,7 +128,10 @@ http.createServer((q, s) => {
   if (mode === '500') return err(s, 500, 'api_error', 'boom');
   if (mode === 'report403' && p.endsWith('/messages')) return err(s, 403, 'permission_error', 'not allowed for this key');
   if (mode === 'a400' && analytics) return err(s, 400, 'invalid_request_error', 'not available for this organization');
-  const bySpeed = !analytics && [].concat(u.query['group_by[]'] || []).includes('speed');
+  const splits = [].concat(u.query['group_by[]'] || []);
+  // The real report's limit, with its own words (seen 2026-12-21).
+  if (!analytics && splits.length > 5) { stats.tooManySplits++; return err(s, 400, 'invalid_request_error', 'Cannot specify more than 5 `group_by[]` dimensions'); }
+  const bySpeed = !analytics && splits.includes('speed');
   if (bySpeed && !String(q.headers['anthropic-beta'] || '').split(',').some((x) => x.trim() === 'fast-mode-2026-02-01')) {
     stats.speedNoBeta++;
     return err(s, 400, 'invalid_request_error', 'group_by: speed needs the fast-mode-2026-02-01 beta header.');
@@ -181,8 +186,10 @@ http.createServer((q, s) => {
     // Page size 2 regardless of `limit`, so every refresh pages.
     return page(rows, 2, { data_refreshed_at: refreshedIso });
   }
-  // legacy: one bucket per hour, empty ones included, oldest first; 5 per page
+  // legacy: one bucket per hour, empty ones included, oldest first; 5 per page.
+  // A dimension that wasn't asked for is null, as in the real report.
+  const seen = (r) => { const o = { ...r }; for (const d of ['model', 'api_key_id', 'service_tier', 'context_window', 'inference_geo', 'speed']) if (!splits.includes(d)) o[d] = null; return o; };
   const buckets = [];
-  for (let h = Math.floor(start / H) * H; h < end; h += H) buckets.push({ starting_at: iso(h), ending_at: iso(h + H), results: reportResults(h).map((r) => (bySpeed ? r : { ...r, speed: null })) });
+  for (let h = Math.floor(start / H) * H; h < end; h += H) buckets.push({ starting_at: iso(h), ending_at: iso(h + H), results: reportResults(h).map(seen) });
   page(buckets, 5);
 }).listen(PORT, '127.0.0.1', () => console.log('mock-anthropic-admin listening on ' + PORT));

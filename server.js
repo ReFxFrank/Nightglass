@@ -4975,21 +4975,13 @@ function buildPeriod(key, label, entries, dayList, allSources, hist, liveDays) {
     if (e.provider === 'custom') cell.c = 1; // custom identity — see the archive-merge rule
     foldEntryAccount(cell, e); // which Claude account (2.7) — see CLAUDE ACCOUNTS
     if (e.sessionId) sess.add(e.sessionId);
-    // Anthropic API rows: spend + the by-model / by-source rollups only. They
-    // carry no session, project or effort, their cost is billed (or a list
-    // estimate) with no per-token economics, and fast mode / usage credits are
-    // a subscription concept — so every breakdown below covers the local logs.
-    const apiRow = e.source === API_SOURCE;
-    if (apiRow) {
-      if (!HIDDEN_MODELS.has(e.model)) {
-        const m = byModel[e.model] || (byModel[e.model] = { cost: 0, tokens: 0, messages: 0, speeds: {}, tiers: {} });
-        m.speeds[e.speed] = (m.speeds[e.speed] || 0) + 1;
-        m.tiers[e.serviceTier] = (m.tiers[e.serviceTier] || 0) + 1;
-      }
-      const s = bySource[e.source] || (bySource[e.source] = { cost: 0, tokens: 0, messages: 0, speeds: {}, tiers: {} });
-      s.speeds[e.speed] = (s.speeds[e.speed] || 0) + 1;
-      continue;
-    }
+    // Anthropic API rows: spend + the by-model / by-source rollups only (pass 2
+    // makes those from the cell above). They carry no session, project or
+    // effort, their cost is billed (or a list estimate) with no per-token
+    // economics, fast mode / usage credits are a subscription concept, and an
+    // estimated row is an HOUR of calls, not a message — so every breakdown and
+    // count below (speed chips, effort mix) covers the local logs.
+    if (e.source === API_SOURCE) continue;
     const ce = cacheEconomicsForEntry(e);
     cacheSavings.readTokens += ce.read;
     cacheSavings.saved += ce.saved;
@@ -10378,8 +10370,7 @@ const ANTHROPIC_ADMIN_BASE = String(envv('ANTHROPIC_ADMIN_API') || 'https://api.
 const ANTHROPIC_API_VERSION = '2026-10-21';
 const ANTHROPIC_ANALYTICS_BETA = 'analytics-usage-cost-2026-08-24';
 // For the hourly report's split by speed: Anthropic's reference used to ask
-// for this header there. Its pages now list the header without saying so, and
-// a report asked without it was seen answering HTTP 400.
+// for this header there; its pages now list the header without saying so.
 const ANTHROPIC_SPEED_BETA = 'fast-mode-2026-02-01';
 function aapiEnvMs(name, dflt) {
   const v = parseInt(envv(name), 10);
@@ -10882,14 +10873,17 @@ function refreshAnthropicApi(done, opts) {
     const startH = Math.max(store.billedThrough != null ? store.billedThrough : floorUtcHour(Date.now() - AAPI_RECENT_MS),
       endH - AAPI_EST_MAX_HOURS * HOUR_MS);
     if (endH <= startH) { store.est = []; store.estFrom = store.estTo = null; aapiState.estimateError = null; aapiState.estimateLimited = false; return wrapUp(billedOk); }
+    // The report takes at most FIVE splits: a sixth is answered HTTP 400
+    // ("Cannot specify more than 5 `group_by[]` dimensions"). The region is the
+    // one left out, since it moves a price least: US-only inference costs 1.1x,
+    // fast mode 2x, a batch call half, a long prompt up to 5x (Haiku 5.5).
     const params = [['starting_at', aapiIso(startH)], ['ending_at', aapiIso(endH)], ['bucket_width', '1h'], ['limit', '168'],
-      ['group_by[]', 'model'], ['group_by[]', 'api_key_id'], ['group_by[]', 'service_tier'],
-      ['group_by[]', 'inference_geo'], ['group_by[]', 'context_window']];
-    // The split by speed is the one part an organization's report may refuse
-    // (400). It is then read without: fast-mode calls count at the standard
-    // price until their billed figure arrives, instead of no estimate at all.
+      ['group_by[]', 'model'], ['group_by[]', 'api_key_id'], ['group_by[]', 'service_tier'], ['group_by[]', 'context_window']];
+    // The split by speed is the one an organization's report may refuse (400).
+    // It is then read with the region in its place: fast-mode calls count at the
+    // standard price until they're billed, instead of no estimate at all.
     const read = (bySpeed, refused) => aapiPaged('/v1/organizations/usage_report/messages',
-      bySpeed ? params.concat([['group_by[]', 'speed']]) : params, key, bySpeed ? ANTHROPIC_SPEED_BETA : null, (err, res) => {
+      params.concat([['group_by[]', bySpeed ? 'speed' : 'inference_geo']]), key, bySpeed ? ANTHROPIC_SPEED_BETA : null, (err, res) => {
       if (!still()) return end();
       if (err && err.status === 400 && bySpeed) return read(false, err.message);
       if (err) {
