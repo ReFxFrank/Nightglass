@@ -632,6 +632,8 @@ a.pill:hover { border-color: var(--accent-line); color: var(--text); }
 .seg.block button { flex: 1; }
 /* mono segments (the period picker: 7D 14D 30D …) */
 .seg.mono button { font-family: var(--font-mono); letter-spacing: .04em; min-width: 44px; height: 28px; }
+/* seven periods: narrower steps, so the source chips still fit beside them */
+.cb-time .seg.mono button { min-width: 34px; padding-inline: 8px; }
 
 .switch {
   position: relative; width: 34px; height: 20px; border-radius: var(--r-full); background: var(--line-2); border: 0; flex: none; cursor: pointer; padding: 0;

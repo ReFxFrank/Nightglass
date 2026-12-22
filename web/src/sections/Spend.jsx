@@ -8,7 +8,8 @@
 //   data        payload; reads sourceMeta, estimatedSources, budget, anthropicApi,
 //               allSources, totals{cost,messages,bySource} (the "All time" block)
 //   period      label, key, cost, tokens, messages, liveCost, daily[]{date,total,
-//               tokens,bySource{src:$}}, sources[], singleSource,
+//               tokens,bySource{src:$}}, hourly[] (1D: the chart goes by the hour),
+//               sources[], singleSource,
 //               bySource{src:{cost,tokens,messages}},
 //               cacheSavings{readTokens,saved,writePremium,net},
 //               speedSpend{fast,standard,fastPremium} (may be undefined)
@@ -28,7 +29,7 @@ import { Icon } from '../icons.jsx';
 import { SpendChart, Sparkline, hasEstimatedSegments } from '../charts.jsx';
 import {
   money, tokens, num, srcLabel, shortDate, localDateStr, exportHref, EXPORT_SETS,
-  useMedia, BP, monthShort,
+  useMedia, BP, monthShort, periodSlots,
   displayCurrency, API_SOURCE, API_EST_TITLE, apiExcluded, estimatedIn, estSinceMap,
 } from '../lib.js';
 import './Spend.css';
@@ -38,20 +39,23 @@ import './Spend.css';
 const CACHE_INFO = 'Cache reads bill at a fraction of the input rate; cache writes bill above it (25% extra for the 5-minute TTL, 100% for the 1-hour TTL). Net is the read saving minus that write premium, priced per entry at each model’s own rate — so it can be negative when a window writes more cache than it reuses. Anthropic bills cache writes above input; OpenAI does too on models with a published cache-write price (GPT-6, 5.6 family, at 1.25×); Google bills none — each entry uses its own provider’s rule. Covers the sessions still in your logs — the long-window archive keeps day/model totals, not per-entry token types.';
 const FAST_INFO = 'Fast mode bills at a higher per-token rate on the models that offer it. The premium is what those same messages would have cost at that model’s standard rate, subtracted from what they actually cost. Covers the sessions still in your logs — the long-window archive keeps day/model totals, not per-entry speed.';
 const PATTERN_INFO = 'Peak = the most expensive single day in this window. The average spreads the window’s spend over its days so far (a calendar month counts only the days up to today); a day is active when it recorded any spend.';
+const HOURS_INFO = 'Peak = the most expensive hour of today. The average spreads today’s spend over the hours since midnight, the running one included; an hour is active when it recorded any spend.';
 
 // Per-period figures shared by the chart, the legend and the economics panel.
+// elapsed / active / avg / peak count `unit`s: days, or the hours of 1D.
 export function periodStats(period) {
   const days = period.daily || [];
   const today = localDateStr();
   const todayIdx = days.findIndex((d) => d.date === today);
-  // days that have happened: a calendar month still carries its future days
-  const past = days.filter((d) => d.date <= today);
-  const elapsed = past.length || days.length;
+  const slots = periodSlots(period);
+  // what has happened: a calendar month still carries its future days
+  const past = slots.filter((d) => !d.future);
+  const elapsed = past.length || slots.length;
   const active = past.filter((d) => d.total > 0).length;
   const avg = elapsed ? (period.cost || 0) / elapsed : 0;
   let peak = null;
-  for (const d of days) if (d.total > 0 && (!peak || d.total > peak.total)) peak = d;
-  return { days, todayIdx, elapsed, active, avg, peak };
+  for (const d of slots) if (d.total > 0 && (!peak || d.total > peak.total)) peak = d;
+  return { days, todayIdx, elapsed, active, avg, peak, unit: slots.length ? slots[0].unit : 'day' };
 }
 
 function sourcesText(srcFilter, meta) {
@@ -111,10 +115,13 @@ function SpendPanel({ data, period, colorMap, srcFilter, scope }) {
   const meta = data.sourceMeta;
   const st = periodStats(period);
   const days = st.days;
-  const range = days.length ? `${shortDate(days[0].date)} – ${shortDate(days[days.length - 1].date)}` : '';
+  const byHour = st.unit === 'hour';
+  const range = !days.length ? '' : days.length === 1 ? shortDate(days[0].date)
+    : `${shortDate(days[0].date)} – ${shortDate(days[days.length - 1].date)}`;
   const legendSrcs = (period.sources || []).length ? period.sources : Object.keys(period.bySource || {});
   const budget = data.budget;
   const refs = budgetRefs(budget, period);
+  if (byHour) refs.pace = null; // a $/day line means nothing over hourly bars
   const estimated = data.estimatedSources || [];
   const estSince = estSinceMap(data);
   const showEst = !cum && hasEstimatedSegments(period, estimated, estSince);
@@ -142,7 +149,7 @@ function SpendPanel({ data, period, colorMap, srcFilter, scope }) {
 
   const desc = cum
     ? `The window’s running total${refs.targetHere ? ' against the monthly budget' : ''}${range ? ' · ' + range : ''}`
-    : `Daily spend stacked by source${refs.pace ? ', with the budget’s daily pace' : ''}${range ? ' · ' + range : ''}`;
+    : `${byHour ? 'Hourly' : 'Daily'} spend stacked by source${refs.pace ? ', with the budget’s daily pace' : ''}${range ? ' · ' + range : ''}`;
 
   const stats = (
     <div className="spend-hstats">
@@ -156,7 +163,7 @@ function SpendPanel({ data, period, colorMap, srcFilter, scope }) {
         />
       ) : null}
       <Stat
-        label={st.peak ? `Peak · ${shortDate(st.peak.date)}` : 'Peak'}
+        label={st.peak ? `Peak · ${st.peak.short}` : 'Peak'}
         value={st.peak ? money(st.peak.total) : '—'}
       />
     </div>
@@ -188,7 +195,7 @@ function SpendPanel({ data, period, colorMap, srcFilter, scope }) {
           {cum ? (
             <span className="spend-key"><i className="spend-k-run" aria-hidden="true" />Running total</span>
           ) : st.avg > 0 ? (
-            <span className="spend-key"><i className="spend-k-avg" aria-hidden="true" />Daily average <b>{money(st.avg)}</b></span>
+            <span className="spend-key"><i className="spend-k-avg" aria-hidden="true" />{byHour ? 'Hourly' : 'Daily'} average <b>{money(st.avg)}</b></span>
           ) : null}
           {!cum && refs.pace ? (
             <span className="spend-key"><i className="spend-k-ref" aria-hidden="true" />Budget pace <b>{money(refs.pace)}</b>/day</span>
@@ -211,7 +218,7 @@ function SpendPanel({ data, period, colorMap, srcFilter, scope }) {
           value={view}
           onChange={setView}
           options={[
-            { value: 'daily', label: 'Daily', title: 'Daily spend, stacked by source' },
+            { value: 'daily', label: byHour ? 'Hourly' : 'Daily', title: (byHour ? 'Hourly' : 'Daily') + ' spend, stacked by source' },
             { value: 'cumulative', label: 'Cumulative', title: 'Running total over the window' },
           ]}
         />
@@ -387,10 +394,10 @@ function ThroughputCol({ period, stats }) {
         <dt>Tokens</dt><dd>{tokens(toks)}</dd>
         <dt title="Cost per message">Per message</dt><dd>{msgs > 0 ? money((period.cost || 0) / msgs) : '—'}</dd>
         <dt title="Tokens per message">Tokens / msg</dt><dd>{msgs > 0 ? tokens(toks / msgs) : '—'}</dd>
-        <dt className="spend-kv-sep">Average / day <InfoTip text={PATTERN_INFO} label="About the daily pattern" size={12} /></dt>
+        <dt className="spend-kv-sep">Average / {stats.unit} <InfoTip text={stats.unit === 'hour' ? HOURS_INFO : PATTERN_INFO} label={`About the ${stats.unit === 'hour' ? 'hourly' : 'daily'} pattern`} size={12} /></dt>
         <dd className="spend-kv-sep">{money(stats.avg)}</dd>
-        <dt>Active days</dt><dd>{num(stats.active)} <span className="spend-dim">of {num(stats.elapsed)}</span></dd>
-        <dt>{stats.peak ? 'Peak · ' + shortDate(stats.peak.date) : 'Peak day'}</dt><dd>{stats.peak ? money(stats.peak.total) : '—'}</dd>
+        <dt>Active {stats.unit}s</dt><dd>{num(stats.active)} <span className="spend-dim">of {num(stats.elapsed)}</span></dd>
+        <dt>{stats.peak ? 'Peak · ' + stats.peak.short : 'Peak ' + stats.unit}</dt><dd>{stats.peak ? money(stats.peak.total) : '—'}</dd>
       </dl>
     </div>
   );

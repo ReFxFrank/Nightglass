@@ -48,8 +48,8 @@ small executable, needs no configuration, and your usage data never leaves your 
 **Track your spend**
 - **Live spend**: today, the last 7 days, the burn rate, the current 5-hour block with its
   reset countdown, and a 30-day chart stacked by source. The page refreshes every 10 seconds.
-- **Any period**: rolling 7 / 14 / 30 / 90 / 180 days or any calendar month, compared with the
-  previous window of the same length (*▲ 18% vs the previous 30 days*).
+- **Any period**: today by the hour, rolling 3 / 7 / 14 / 30 / 90 / 180 days or any calendar month,
+  compared with the previous window of the same length (*▲ 18% vs the previous 30 days*).
 - **Breakdowns** by model, source, reasoning effort and project, a *When you work*
   heatmap and your recent sessions. Source chips narrow the spend figures to any
   mix of tools.
@@ -104,7 +104,7 @@ left jumps to each section (hover for its name; an alert count sits on *Limits &
 and holds **Mini view**, **Stop** and the signed-in Claude account. The **top bar** shows
 the current section, the project's public download and star counts, an update pill when a
 release is out and the theme switch. Under it, the **controls bar** sets what every
-section shows: the **period** (7D / 14D / 30D / 90D / 180D, or any calendar month from a
+section shows: the **period** (1D / 3D / 7D / 14D / 30D / 90D / 180D, or any calendar month from a
 menu) and one **chip per source** with its spend (remembered in your browser; double-click
 or *only* keeps one). At 1280 px and wider, the **Live** panel on the right shows what is
 happening right now: whether an agent is working, thinking or waiting on you and with which

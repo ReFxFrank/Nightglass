@@ -71,7 +71,7 @@ const { StringDecoder } = require('string_decoder'); // readLines: a character s
 
 // Version — keep in sync with package.json (build/make-exe.mjs enforces this).
 // The constant keeps its v1 NAME: make-exe's drift check greps for it.
-const PULSE_VERSION = '3.0.9';
+const PULSE_VERSION = '3.1.0';
 // Product name (Burnglass in 2.0–2.7, Pulse up to v1.34). Must equal web/src
 // lib.js BRAND; sent as payload.brand and /api/health brand. BRAND_SLUG is the
 // lowercase file / exe / User-Agent form. The data folder keeps its Burnglass
@@ -4680,16 +4680,17 @@ function aggregate(entries, sessionMeta, desktopTitles, now, modesBySession, ult
   // merged (live + archive, per cell) exactly like a period's OWN cost. This
   // keeps the delta chip apples-to-apples with the figure it's compared against.
   const windowTotals = (dayList) => {
-    const set = new Set(dayList);
-    const inWin = asc.filter((e) => set.has(localDateStr(e.ts)));
-    const p = buildPeriod('_prev', '', inWin, dayList, allSources, hist, liveDays);
+    const p = buildPeriod('_prev', '', entriesOfDays(asc, dayList), dayList, allSources, hist, liveDays);
     return { cost: p.cost, tokens: p.tokens, messages: p.messages };
   };
 
-  // Rolling windows, shortest first (the rail lists them in this order). Each
-  // is N CALENDAR days ending today — Last 7 days is today plus the 6 days
-  // before it, not the rolling 168 h of payload.week (the budget's week).
+  // Rolling windows, shortest first (the controls bar lists them in this order).
+  // Each is N CALENDAR days ending today — Last 7 days is today plus the 6 days
+  // before it, not the rolling 168 h of payload.week (the budget's week), and
+  // last1 is today since midnight, which alone also carries `hourly`.
   for (const [key, label, nDays] of [
+    ['last1', 'Today', 1],
+    ['last3', 'Last 3 days', 3],
     ['last7', 'Last 7 days', 7],
     ['last14', 'Last 14 days', 14],
     ['last30', 'Last 30 days', 30],
@@ -4697,9 +4698,12 @@ function aggregate(entries, sessionMeta, desktopTitles, now, modesBySession, ult
     ['last180', 'Last 180 days', 180],
   ]) {
     const days = localDayStartsBack(now, nDays);
-    const daySet = new Set(days);
-    const inWin = asc.filter((e) => daySet.has(localDateStr(e.ts)));
+    const inWin = entriesOfDays(asc, days);
     const p = buildPeriod(key, label, inWin, days, allSources, hist, liveDays);
+    if (nDays === 1) {
+      p.hourly = hourlyBuckets(inWin, allSources);
+      p.nowHour = new Date(now).getHours(); // this PC's hour: a phone may sit in another time zone
+    }
     // Previous equal-length window: the nDays immediately before this one.
     const prevAnchor = new Date(now); prevAnchor.setDate(prevAnchor.getDate() - nDays);
     p.prev = windowTotals(localDayStartsBack(prevAnchor.getTime(), nDays));
@@ -5128,6 +5132,37 @@ function localDayStartsBack(now, n) {
   for (let i = 0; i < n; i++) {
     out.push(localDateStr(c.getTime()));
     c.setDate(c.getDate() + 1);
+  }
+  return out;
+}
+
+// The entries of `asc` (sorted by ts) that fall on the consecutive local dates
+// of `dayList`: two binary searches, not a date string per entry per window.
+function entriesOfDays(asc, dayList) {
+  const midnightOf = (ds, plus) => {
+    const [y, m, d] = ds.split('-').map(Number);
+    return new Date(y, m - 1, d + plus).getTime();
+  };
+  const firstAt = (ts) => {
+    let lo = 0, hi = asc.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (asc[mid].ts < ts) lo = mid + 1; else hi = mid; }
+    return lo;
+  };
+  return asc.slice(firstAt(midnightOf(dayList[0], 0)), firstAt(midnightOf(dayList[dayList.length - 1], 1)));
+}
+
+// One local day by the hour: 24 buckets shaped like `daily`'s, keyed by the
+// local hour (on a clock-change day the repeated hour shares its bucket).
+function hourlyBuckets(entries, allSources) {
+  const out = [];
+  for (let hour = 0; hour < 24; hour++) {
+    const b = { hour, total: 0, tokens: 0, bySource: {} };
+    for (const s of allSources) b.bySource[s] = 0;
+    out.push(b);
+  }
+  for (const e of entries) {
+    const b = out[new Date(e.ts).getHours()];
+    b.total += e.cost; b.tokens += tokensOf(e); b.bySource[e.source] += e.cost;
   }
   return out;
 }

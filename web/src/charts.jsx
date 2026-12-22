@@ -7,7 +7,8 @@
 //   mode 'daily'       stacked bars by source (2 px gaps between segments,
 //                      4 px rounded tops, square at the baseline), the daily-
 //                      average reference line ("avg" in the axis gutter) and an
-//                      optional dashed budget-pace line ($/day, mono label)
+//                      optional dashed budget-pace line ($/day, mono label);
+//                      a period with hourly[] (1D) gets one bar per hour
 //   mode 'cumulative'  the window's running total (accent line + soft area)
 //                      with an optional dashed budget target line
 //   both: today's column on a subtle --panel-2 band, month boundaries (dashed
@@ -22,7 +23,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Spark } from './ui.jsx';
 import {
-  curPrefix, displayCurrency, localDateStr, longDate, money, monthShort, niceScale, shortDate, srcLabel, tokens,
+  curPrefix, displayCurrency, money, monthShort, niceScale, periodSlots, srcLabel, tokens,
 } from './lib.js';
 
 // Measure an element's content width (responsive SVG without distortion).
@@ -55,7 +56,9 @@ function topRoundedRect(x, y, w, h, r) {
 // Kept under its old name and props ({ period, height, color }); the shared
 // <Spark> with a caption.
 export function Sparkline({ period, height = 56, color }) {
-  const days = (period && period.daily) || [];
+  const slots = periodSlots(period);
+  // a day still running stops at its current hour
+  const days = slots.filter((d) => !(d.unit === 'hour' && d.future));
   let run = 0;
   const cum = days.map((b) => (run += b.total || 0));
   return (
@@ -64,19 +67,20 @@ export function Sparkline({ period, height = 56, color }) {
       height={height}
       color={color}
       label={`Cumulative spend, ${period ? period.label : ''}`}
-      cap={days.length ? [shortDate(days[0].date), 'cumulative ' + money(run)] : null}
+      cap={days.length ? [days[0].short, 'cumulative ' + money(run)] : null}
     />
   );
 }
 
 // ---------- x-axis tick selection ----------
 const TICK_STEPS = [1, 2, 5, 7, 10, 15, 30, 60, 90];
-// Indices to label: every `step` days from the first, plus the forced ones
+const HOUR_STEPS = [1, 2, 3, 4, 6, 12];
+// Indices to label: every `step` slots from the first, plus the forced ones
 // (today, the last day); a regular tick too close to a forced one is dropped.
-function pickTicks(n, width, forced) {
+function pickTicks(n, width, forced, steps = TICK_STEPS) {
   if (n <= 0) return [];
   const maxLabels = Math.max(2, Math.min(8, Math.floor(width / 70)));
-  const step = TICK_STEPS.find((s) => Math.ceil(n / s) <= maxLabels) || Math.ceil(n / maxLabels);
+  const step = steps.find((s) => Math.ceil(n / s) <= maxLabels) || Math.ceil(n / maxLabels);
   const keep = new Set(forced.filter((i) => i >= 0 && i < n));
   const out = [];
   for (let i = 0; i < n; i += step) {
@@ -126,11 +130,12 @@ const LABEL_CH = 6.8; // px per character (11 px JetBrains Mono) — x-label edg
 
 // ---------- the spend-over-time chart ----------
 // props:
-//   period     the selected period (daily[]{date,total,tokens,bySource}, sources[], label)
+//   period     the selected period (daily[]{date,total,tokens,bySource}, hourly[]
+//              on 1D, sources[], label) — drawn as lib.periodSlots
 //   colorMap   { get(src) → 'var(--sN)' } — source colours only
 //   meta       payload.sourceMeta (custom source labels)
 //   mode       'daily' (stacked bars, default) | 'cumulative' (running total)
-//   avg        daily-average reference value ($/day) or null — daily view
+//   avg        average reference value per slot ($/day, $/hour) or null — daily view
 //   pace       budget daily pace ($/day) or null — dashed line, daily view
 //   budget     budget target ($) or null — dashed line, cumulative view
 //   paceLabel / budgetLabel  the mono labels on those lines
@@ -151,23 +156,25 @@ export function SpendChart({
   const areaId = 'sc-area-' + uid;
   const cumMode = mode === 'cumulative';
 
-  const days = (period && period.daily) || [];
+  const days = useMemo(() => periodSlots(period), [period]);
   const n = days.length;
+  const byHour = n > 0 && days[0].unit === 'hour';
+  const unit = byHour ? 'hour' : 'day';
   const srcs = useMemo(() => {
     const list = ((period && period.sources) || []).slice();
     // any source that shows up in the daily buckets but not in sources[] still stacks
     for (const d of days) for (const s of Object.keys(d.bySource || {})) if (!list.includes(s)) list.push(s);
     return list;
   }, [period, days]);
-  const today = localDateStr();
-  const todayIdx = days.findIndex((d) => d.date === today);
+  const todayIdx = days.findIndex((d) => d.now); // the running day (or hour)
+  const nowText = byHour ? 'Now' : 'Today';
   const isEst = (s, date) => estimated.includes(s) && !(estSince[s] && date < estSince[s]);
 
-  // Running total; a calendar month's future days carry no point.
+  // Running total; days and hours still to come carry no point.
   const cum = useMemo(() => {
     let run = 0;
-    return days.map((d) => (d.date > today ? null : (run += d.total || 0)));
-  }, [days, today]);
+    return days.map((d) => (d.future ? null : (run += d.total || 0)));
+  }, [days]);
   let lastIdx = -1;
   for (let i = cum.length - 1; i >= 0; i--) if (cum[i] != null) { lastIdx = i; break; }
   const runTotal = lastIdx >= 0 ? cum[lastIdx] : 0;
@@ -256,7 +263,7 @@ export function SpendChart({
   // Month boundaries: a dashed hairline at each 1st inside the window, and the
   // month's short name at the top (the first month labelled at the left edge).
   const months = useMemo(() => {
-    if (!W || !n) return [];
+    if (!W || !n || byHour) return []; // one day has no month boundary
     const at = [];
     for (let i = 1; i < n; i++) if (days[i].date.slice(8, 10) === '01') at.push(i);
     if (!at.length) return [];
@@ -269,15 +276,15 @@ export function SpendChart({
       if (m.show) lastX = m.x;
     }
     return out;
-  }, [W, n, days, slot]);
+  }, [W, n, days, slot, byHour]);
 
   // x labels: thinned by width, clamped inside the plot at the edges, and any
   // that would still touch a higher-priority neighbour (today > last > first
   // > the rest) are dropped — never overlapped, never clipped.
   const xLabels = useMemo(() => {
     if (!W || !n) return [];
-    const cand = pickTicks(n, W, [n - 1, todayIdx]).map((i) => {
-      const text = i === todayIdx ? 'Today' : shortDate(days[i].date);
+    const cand = (byHour ? pickTicks(n, W, [todayIdx], HOUR_STEPS) : pickTicks(n, W, [n - 1, todayIdx])).map((i) => {
+      const text = i === todayIdx ? nowText : days[i].short;
       const cx = i * (W / n) + W / n / 2;
       const w = text.length * LABEL_CH;
       let l = cx - w / 2;
@@ -291,7 +298,7 @@ export function SpendChart({
       if (kept.every((k) => c.r + 8 <= k.l || c.l >= k.r + 8)) kept.push(c);
     }
     return kept.sort((a, b) => a.i - b.i);
-  }, [n, W, todayIdx, days]);
+  }, [n, W, todayIdx, days, byHour]);
 
   // dismiss a pinned tooltip on a tap/click anywhere else; Esc anywhere
   useEffect(() => {
@@ -393,10 +400,10 @@ export function SpendChart({
     : budY != null ? { y: budY, text: budgetLabel || 'Budget ' + money(refB) } : null;
   const refTag = refLine && !(avgY != null && Math.abs(refLine.y - avgY) < 12) ? (paceY != null ? 'pace' : 'budget') : null;
   const label = cumMode
-    ? `Cumulative spend, ${period ? period.label : ''}. ${n} days, running total ${money(runTotal)}${refB != null ? `, budget ${money(refB)}` : ''}. Use the arrow keys to read each day.`
-    : `Daily spend by source, ${period ? period.label : ''}. ${n} days, peak ${money(maxDay)}${avg > 0 ? `, average ${money(avg)} per day` : ''}${refP != null ? `, budget pace ${money(refP)} per day` : ''}. Use the arrow keys to read each day.`;
+    ? `Cumulative spend, ${period ? period.label : ''}. ${n} ${unit}s, running total ${money(runTotal)}${refB != null ? `, budget ${money(refB)}` : ''}. Use the arrow keys to read each ${unit}.`
+    : `${byHour ? 'Hourly' : 'Daily'} spend by source, ${period ? period.label : ''}. ${n} ${unit}s, peak ${money(maxDay)}${avg > 0 ? `, average ${money(avg)} per ${unit}` : ''}${refP != null ? `, budget pace ${money(refP)} per day` : ''}. Use the arrow keys to read each ${unit}.`;
   const live = d && sel.mode === 'key'
-    ? `${longDate(d.date)}: ${money(d.total)}${cumMode && dCum != null ? `, running total ${money(dCum)}` : ''}${tipRows.length ? ' — ' + tipRows.map((r) => `${srcLabel(r.s, meta)} ${money(r.v)}`).join(', ') : ''}`
+    ? `${d.long}: ${money(d.total)}${cumMode && dCum != null ? `, running total ${money(dCum)}` : ''}${tipRows.length ? ' — ' + tipRows.map((r) => `${srcLabel(r.s, meta)} ${money(r.v)}`).join(', ') : ''}`
     : '';
 
   return (
@@ -407,7 +414,7 @@ export function SpendChart({
           const hide = (avgY != null && Math.abs(ty - avgY) < 12) || (refTag && Math.abs(ty - refLine.y) < 12);
           return <span key={t} style={{ top: ty + 'px', visibility: hide ? 'hidden' : undefined }}>{tickMoney(t)}</span>;
         })}
-        {avgY != null ? <span className="sc-yavg" style={{ top: avgY + 'px' }} title={'Daily average ' + money(avg)}>avg</span> : null}
+        {avgY != null ? <span className="sc-yavg" style={{ top: avgY + 'px' }} title={(byHour ? 'Hourly' : 'Daily') + ' average ' + money(avg)}>avg</span> : null}
         {refTag ? <span className="sc-yref" style={{ top: refLine.y + 'px' }} title={refLine.text}>{refTag}</span> : null}
       </div>
       <div
@@ -461,8 +468,8 @@ export function SpendChart({
         {d ? (
           <div className={'sc-tip' + (tw < 180 ? ' narrow' : '')} style={{ left: tipLeft + 'px', width: tw + 'px' }} aria-hidden="true">
             <div className="sc-tip-h">
-              <span>{longDate(d.date)}</span>
-              {active === todayIdx ? <span className="sc-tip-tag">Today</span> : sel.mode === 'pin' ? <span className="sc-tip-tag">pinned</span> : null}
+              <span>{d.long}</span>
+              {active === todayIdx ? <span className="sc-tip-tag">{nowText}</span> : sel.mode === 'pin' ? <span className="sc-tip-tag">pinned</span> : null}
             </div>
             {cumMode ? (
               <div className="sc-tip-r sc-tip-run"><i className="sc-tip-line" /><span className="sc-tip-n">Running total</span><b>{dCum != null ? money(dCum) : '—'}</b></div>
@@ -475,7 +482,7 @@ export function SpendChart({
                 <b>{money(r.v)}</b>
               </div>
             )) : <div className="sc-tip-r sc-tip-none">No spend</div>}
-            <div className="sc-tip-t"><span>{cumMode ? 'That day' : 'Total'}</span><span>{money(d.total)}</span></div>
+            <div className="sc-tip-t"><span>{cumMode ? 'That ' + unit : 'Total'}</span><span>{money(d.total)}</span></div>
             <div className="sc-tip-r sc-tip-tok"><span className="sc-tip-n">Tokens</span><b>{tokens(d.tokens)}</b></div>
           </div>
         ) : null}

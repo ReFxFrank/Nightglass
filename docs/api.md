@@ -44,7 +44,7 @@ Among the top-level fields of `/api/summary`:
 
 | Field | What it holds |
 | --- | --- |
-| `periods` | One entry per period (rolling windows and calendar months) with its cost, tokens, daily series, by-model, by-source, by-effort and by-project breakdowns, cache and fast-mode figures, and `prev` for the previous equal window. |
+| `periods` | One entry per period (rolling windows and calendar months) with its cost, tokens, daily series, by-model, by-source, by-effort and by-project breakdowns, cache and fast-mode figures, and `prev` for the previous equal window. `last1` (today) also has `hourly`: 24 buckets `{hour, total, tokens, bySource}` by this PC's local hour, and `nowHour`, the current one. |
 | `today`, `week`, `totals`, `currentBlock`, `burnRate` | Today, the last 7 days, all-time totals, the current 5-hour block and the burn rate. `currentBlock.noLimit` marks a block on an account with no 5-hour limit (a pacing grouping, not a limit). |
 | `recentSessions` | The recent-sessions table. |
 | `heatmap` | The weekday × hour grid. |

@@ -7,7 +7,7 @@
 //              account's avatar at the bottom.
 //   TopBar:    wordmark + version · h1 (active section) + crumb … account pill,
 //              update pill, reach pill, live chip (<1280), Updated, theme.
-//   Controls:  (.ctrlbar, first row of .content) period 7D…180D + Month select
+//   Controls:  (.ctrlbar, first row of .content) period 1D…180D + Month select
 //              + source chips.
 //   <1024:     MobileHeader + sticky FilterBar; period / sources / menu open
 //              bottom Sheets (no rail, top bar or controls bar).
@@ -693,7 +693,7 @@ function sourceSummary(filter, all, meta) {
 }
 
 // ---- controls bar (≥1024, first row of .content) ----------------------------------------
-// Period: the rolling windows as a segmented 7D 14D 30D 90D 180D (payload order),
+// Period: the rolling windows as a segmented 1D 3D 7D 14D 30D 90D 180D (payload order),
 // the calendar months in a native <select> ("Month" while a rolling window is
 // on). Sources: one toggle chip each — swatch, label, the period amount, Est.
 function ControlsBar({ data, periods, period, onPeriod, srcFilter, onFilter, colorMap }) {

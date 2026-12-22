@@ -287,7 +287,7 @@ const WANT = { "gpt-5.6-terra": 12.2, "gpt-5.6-luna": 1.22, "gpt-5.5": 30.5,
                "us.openai.gpt-5.6-terra": 12.2,
                // 300K prompt > 272K: 300K x $5 + 100K x $22.50 = 1.5 + 2.25
                "gpt-5.4-2026-03-05": 3.75 };
-const rows = (s.periods && s.periods[0] && s.periods[0].byModel) || {};
+const rows = ((s.periods || []).find((p) => p.key === "last7") || {}).byModel || {};
 for (const [m, want] of Object.entries(WANT)) {
   const r = rows[m];
   ok(r && Math.abs(r.cost - want) < 0.005, m + " costs $" + want + " (got " + (r ? r.cost.toFixed(2) : "missing") + ")");

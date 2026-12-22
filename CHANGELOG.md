@@ -1,5 +1,11 @@
 # Changelog
 
+## v3.1.0 — 1D and 3D periods
+
+- **1D and 3D in the period selector.** 1D is today since midnight, drawn by the hour, with the
+  hourly average and the most expensive hour; its change compares with all of yesterday. 3D is
+  today and the two days before it. Both work for every section, the exports and on the phone.
+
 ## v3.0.9 — Holiday art in 3D
 
 - **The holiday Discord art is redrawn as little 3D toys.** Clawd forges a gold star, ponders

@@ -11,6 +11,7 @@
 //               prior-week line, every period's daily[] = the All time "Since"),
 //               totals{cost,tokens,messages,sessions}, sourceFilter
 //   period      selected period: cost, tokens, messages, sessions, daily[]{date,total},
+//               hourly[] (1D: the hero's line and average go by the hour),
 //               prev{cost,tokens,messages}, label, key  (may be undefined)
 //   (colorMap, srcFilter, thresholds, notify, gfx, theme, onStopped, onPeriod,
 //    viewOnly, phone, error: unused — nothing here POSTs)
@@ -22,13 +23,14 @@
 // =============================================================================
 import { useId } from 'react';
 import { Section, InfoTip, Delta, cx } from '../ui.jsx';
-import { money, tokens, num, pctChange, shortDate, longDate, localDateStr, MONTHS } from '../lib.js';
+import { money, tokens, num, pctChange, shortDate, longDate, localDateStr, periodSlots, MONTHS } from '../lib.js';
 import './Kpis.css';
 
 const HERO_INFO = 'API list-price estimate across every selected source. On a Pro, Max or Ultra plan this expresses relative usage, not a bill.';
 
 // "the previous 30 days" / "Aug 2026" — what period.prev covers.
 function prevLabel(period) {
+  if (period.key === 'last1') return 'yesterday (the whole day)';
   const m = /^last(\d+)$/.exec(period.key || '');
   if (m) return `the previous ${m[1]} days`;
   const k = /^(\d{4})-(\d{2})$/.exec(period.key || '');
@@ -39,11 +41,11 @@ function prevLabel(period) {
   return 'the previous window';
 }
 
-// "30 days" for a rolling period, else its own label ("Dec 2026") — keeps the
+// "30 days" for a rolling period ("Today" for 1D), else its own label ("Dec 2026") — keeps the
 // Tokens tile's caps label short enough for the narrow 1440 px tile.
 function shortPeriod(period) {
   const m = /^last(\d+)$/.exec(period.key || '');
-  return m ? `${m[1]} days` : period.label;
+  return m && m[1] !== '1' ? `${m[1]} days` : period.label;
 }
 
 // Days of the period that have happened (a calendar month carries its future days).
@@ -112,11 +114,14 @@ function Label({ children, aside, info, infoLabel }) {
 }
 
 function HeroTile({ period }) {
-  const days = pastDays(period);
-  const today = localDateStr();
+  const slots = periodSlots(period);
+  const past = slots.filter((d) => !d.future);
+  const days = past.length ? past : slots;
+  const byHour = days.length > 0 && days[0].unit === 'hour';
+  const unit = byHour ? 'hour' : 'day';
   const values = days.map((d) => d.total || 0);
   const last = days[days.length - 1];
-  const cap = days.length > 1 ? [shortDate(days[0].date), last.date === today ? 'Today' : shortDate(last.date)] : null;
+  const cap = days.length > 1 ? [days[0].short, last.now ? (byHour ? 'Now' : 'Today') : last.short] : null;
   const prev = period.prev || {};
   const dCost = pctChange(period.cost, prev.cost);
   const value = money(period.cost);
@@ -127,7 +132,7 @@ function HeroTile({ period }) {
         info={HERO_INFO}
         infoLabel={`About Spend · ${period.label}`}
         aside={perDay != null
-          ? <span title={`Average per day over the ${days.length} day${days.length === 1 ? '' : 's'} so far`}>{money(perDay)} / day</span>
+          ? <span title={`Average per ${unit} over the ${days.length} ${unit}${days.length === 1 ? '' : 's'} so far`}>{money(perDay)} / {unit}</span>
           : null}
       >
         <span className="sr">Spend · </span>{period.label}
@@ -135,12 +140,12 @@ function HeroTile({ period }) {
       <div className="kt-v kt-v-hero" style={fitStyle(value)}>{value}</div>
       <div className="kt-d">
         {dCost != null ? (
-          <><Delta pct={dCost} title="Change in spend vs the previous equal-length window" /><span>vs <b>{money(prev.cost)}</b> in {prevLabel(period)}</span></>
+          <><Delta pct={dCost} title="Change in spend vs the previous equal-length window" /><span>vs <b>{money(prev.cost)}</b> {period.key === 'last1' ? 'for all of yesterday' : 'in ' + prevLabel(period)}</span></>
         ) : (
-          <span>No spend recorded in {prevLabel(period)} to compare with</span>
+          <span>No spend recorded {period.key === 'last1' ? 'yesterday' : 'in ' + prevLabel(period)} to compare with</span>
         )}
       </div>
-      <AreaSpark values={values} label={`Daily spend, ${period.label}`} cap={cap} />
+      <AreaSpark values={values} label={`${byHour ? 'Hourly' : 'Daily'} spend, ${period.label}`} cap={cap} />
     </div>
   );
 }
@@ -232,7 +237,7 @@ function TokensTile({ period }) {
       <div className="kt-d">
         {dTok != null ? (
           <span className="kt-tc" title={`Change in tokens vs ${prevLabel(period)}`}>
-            {dTok > 0 ? '+' : dTok < 0 ? '−' : '±'}{Math.abs(dTok).toFixed(0)}% vs previous
+            {dTok > 0 ? '+' : dTok < 0 ? '−' : '±'}{Math.abs(dTok).toFixed(0)}% vs {period.key === 'last1' ? 'yesterday' : 'previous'}
           </span>
         ) : null}
       </div>

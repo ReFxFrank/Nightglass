@@ -232,6 +232,27 @@ export function localDateStr(d = new Date()) {
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 }
 
+const hourText = (h) => pad(h) + ':00';
+// The period's chart slots: its days, or today's 24 hours when it carries
+// `hourly` (1D). Each slot is the payload bucket plus unit, short / long label,
+// `now` (the running day or hour) and `future` (not reached yet).
+export function periodSlots(period) {
+  const daily = (period && period.daily) || [];
+  const today = localDateStr();
+  const hourly = period && period.hourly;
+  if (hourly && hourly.length && daily.length) {
+    const date = daily[daily.length - 1].date;
+    const cur = period.nowHour; // the PC's hour (its clock made the buckets), not this browser's
+    return hourly.map((b) => ({
+      ...b, date, unit: 'hour', now: b.hour === cur, future: b.hour > cur,
+      short: hourText(b.hour), long: longDate(date) + ', ' + hourText(b.hour) + '–' + hourText((b.hour + 1) % 24),
+    }));
+  }
+  return daily.map((b) => ({
+    ...b, unit: 'day', now: b.date === today, future: b.date > today, short: shortDate(b.date), long: longDate(b.date),
+  }));
+}
+
 // "Nice" axis scale: niceScale(81.3) → { max: 100, step: 25, ticks: [0,25,50,75,100] }.
 export function niceScale(maxValue, maxTicks = 5) {
   const max = maxValue > 0 && isFinite(maxValue) ? maxValue : 1;
