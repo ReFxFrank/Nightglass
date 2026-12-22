@@ -17,7 +17,8 @@ Where Nightglass's numbers come from, how they're priced, how accurate they are,
   that carries usage, and normalizes it. It only ever reads them.
 - **Fast rebuilds.** Parsed files are cached by modification time, so unchanged files are
   never re-read and even large histories rebuild in milliseconds. The dashboard polls
-  every 10 seconds.
+  every 10 seconds. Large files are read in pieces, so a very long session doesn't need
+  much memory.
 - **Sources.** Claude Code usage is split by where it ran (its `entrypoint`): Claude CLI,
   Claude VS Code, Claude JetBrains, Claude Desktop or the SDK. Codex, Gemini CLI,
   Antigravity, Continue, Cline, Roo Code and each custom source are sources of their own.
@@ -30,6 +31,9 @@ Where Nightglass's numbers come from, how they're priced, how accurate they are,
   writes subagent messages as several lines whose *first* line carries a partial
   streaming count.
 - **Subagents** are counted with their parent session.
+- **Only transcripts count.** Claude Code keeps other files beside them: long tool output,
+  MCP task results, files saved from a connector. A `.jsonl` among those is not usage and
+  isn't read.
 - **Set-aside transcripts.** When Claude Code sets a session's earlier transcript aside as
   `<session>.orphaned-<timestamp>-<suffix>.jsonl`, Nightglass reads it like any other
   transcript, and messages it shares with the current one are deduplicated.
@@ -100,14 +104,17 @@ entry's own date. The rates live in three commented tables near the top of `serv
 **Claude:**
 
 - cache writes cost ×1.25 (5-minute) or ×2.0 (1-hour) of the input rate;
-- cache reads cost ×0.1, or ×0.05 for Opus 5.5 and Sonnet 5.5 (Sonnet 5.5 from 2026-10-07;
-  ×0.1 before) and ×0.025 for Fable / Mythos 5.1 and 5.2;
+- cache reads cost ×0.1, or ×0.05 for Opus and Sonnet 5.5 and 5.6 (Sonnet 5.5 from
+  2026-10-07; ×0.1 before) and ×0.025 for Fable / Mythos 5.1 and 5.2;
 - Haiku 5.5 is priced by prompt length: a request whose prompt (input plus cache reads and
   writes) is over 100,000 tokens costs $0.50 / $2.50 instead of $0.10 / $0.50, for every
   token type;
 - fast mode has its own rates on the models that offer it (Fable / Mythos 5.2, Opus 5.5 and
-  Opus 5), applied only when the entry records `speed: "fast"`. Opus 4.8's fast mode ended
-  on 2026-11-30, and its earlier fast entries keep the fast rate. Microsoft Foundry's
+  Opus 5), applied only when the entry records `speed: "fast"`. Opus 5.6 runs fast on Google
+  Cloud only, priced at Anthropic's $8 / $40; on Agent Platform (Vertex AI) Google sets its
+  own price, which the log doesn't show. Elsewhere it runs, and is priced, at standard speed
+  even with `/fast` on. Opus 4.8's fast mode ended on 2026-11-30, and its earlier fast
+  entries keep the fast rate. Microsoft Foundry's
   fast-mode model ids (`claude-opus-5-5-fast`, `claude-fable-5-2-fast`,
   `claude-mythos-5-2-fast`) price at that model's fast rate even when the entry records no
   speed;
@@ -134,8 +141,9 @@ where OpenAI publishes one (a rollout doesn't say when a 12-hour write was used)
 model's published multiplier. **Ultrafast** (`service_tier: "ultrafast"`) costs 6× the
 standard rates on GPT-6 Astra and GPT-6.1 Sol, and 3× on GPT-6.2 Astra and Sol through
 February 28, 2027 (6× from March 1, Pacific time, priced by each turn's own date). It counts
-as fast-mode spend. The Codex TUI selects Fast for GPT-6 Sol and Luna by default; GPT-6.2 Sol
-(the default model since Codex 0.171.0) and the other GPT-6.x models start on Standard.
+as fast-mode spend. The Codex TUI selects Fast for GPT-6 Sol and Luna by default. GPT-6.3
+Astra (since Codex 0.178.0 the default for new chats on eligible accounts), GPT-6.2 Sol (the
+default otherwise) and the other GPT-6.x models start on Standard.
 Codex records the tier the session asked for and drops it on a model that doesn't offer
 it, so Nightglass prices and counts Fast and Ultrafast only on models with a published
 multiplier. Fast mode is priced only where the rollout records the tier, and Codex doesn't
@@ -177,7 +185,7 @@ cache hits at Kimi's cached-input price. K3 and K3.1 cache writes are priced by 
 5-minute write costs the input rate and a 1-hour write twice it.
 
 **Unknown models** fall back to a default price and are logged once in the server log. An
-unpriced point release (for example a new `claude-sonnet-5-6` or `glm-5.5`) borrows its parent's
+unpriced point release (for example a new `claude-sonnet-5-7` or `glm-5.5`) borrows its parent's
 rate and is logged too, so a gap is never silent.
 
 **Price changes** reach every day that's still in your logs, and the archive heals on
@@ -214,7 +222,7 @@ Check current list prices with each provider (for Claude,
 ## Reasoning effort
 
 Nightglass shows which sessions ran at which reasoning effort (`low` → `max`, Codex's
-`ultra`, plus ultracode) and when fast mode was used, with **zero setup**:
+`ultra` and `persistent`, plus ultracode) and when fast mode was used, with **zero setup**:
 
 - Claude Code ≥ 2.1.212 records the effort level on every assistant message, and
   Nightglass reads it directly.
@@ -226,8 +234,9 @@ Nightglass shows which sessions ran at which reasoning effort (`low` → `max`, 
   Older transcripts keep their old meaning, where another level ended it. A session that
   **starts** with `"ultracode": true` in a Claude Code settings file is flagged too when the
   optional hook below is installed; `--effort ultracode` leaves no trace Nightglass can read.
-- Codex effort comes from each turn's context in the rollout, including its `ultra` level
-  (above `max`), which keeps its own name and is never shown as ultracode.
+- Codex effort comes from each turn's context in the rollout, including its two levels above
+  `max`: `ultra`, and `persistent` for Persistent mode (GPT-6.3 Astra, Codex 0.178.0 or
+  later). Both keep their own names and are never shown as ultracode.
 - A session that never set a level shows no chip. Nightglass won't guess, and `auto` /
   `default` never become chips.
 
@@ -336,7 +345,9 @@ They become the source *Anthropic API* in the totals, charts, By source, exports
   discounts) and arrive **4–24 hours late**; the usage report adds token and request counts.
 - **The hours after that** come from the hourly usage report and are priced at **list
   price**, marked *est*. Each hour is replaced by its billed figure once Anthropic covers
-  it, never counted twice. Estimates count no requests.
+  it, never counted twice. Estimates count no requests. Fast-mode calls are estimated at the
+  fast price; where the organization's report doesn't split usage by speed, at the standard
+  price until they're billed.
 - **No double counting with Claude Code.** Claude Code usage on the organization is
   already counted from this PC's logs, so billed rows Anthropic labels as Claude Code (or
   Cowork) are left out, and so are billed rows Anthropic can't attribute to a product. The

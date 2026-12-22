@@ -61,11 +61,13 @@
 .sec-live .lv-at { color: var(--text-2); }
 .sec-live .lv-stats {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding-top: 12px; border-top: 1px solid var(--line);
+  container-type: inline-size;
 }
 .sec-live .lv-stats > .stat { min-width: 0; }
 .sec-live .lv-stats > .stat + .stat { padding-left: 12px; border-left: 1px solid var(--line); }
 .sec-live .lv-stats .mlabel { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; min-width: 0; }
-.sec-live .lv-stats .fig { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* shrink with the row, so "$1,312.39" fits the narrow panel instead of being cut */
+.sec-live .lv-stats .fig { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: clamp(13px, 5.7cqi, var(--fs-lg)); }
 .sec-live .lv-stats .fig small { font-size: var(--fs-xs); margin-left: 1px; color: var(--text-3); }
 .sec-live .lv-bfacts { margin: -4px 0 0; display: flex; flex-wrap: wrap; gap: 2px 12px; }
 .sec-live .lv-bl { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-micro); letter-spacing: var(--track-caps); text-transform: uppercase; color: var(--text-3); }

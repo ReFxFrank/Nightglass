@@ -92,7 +92,7 @@
 /* a narrower model card (the c-7 column at ~1100–1400 px screens) */
 @container bdm (max-width: 619px) {
   .sec-breakdown .tbl-model .tr {
-    grid-template-columns: minmax(144px, 2fr) 68px minmax(64px, .9fr) 50px 44px minmax(72px, .9fr);
+    grid-template-columns: minmax(132px, 2fr) 68px minmax(64px, .9fr) 50px 56px minmax(72px, .9fr); /* 56px = "108,010" */
     gap: 8px;
   }
   .sec-breakdown .bd-pct { width: 42px; }
@@ -199,9 +199,10 @@
 .sec-breakdown .bd-cov { margin-top: 10px; }
 .sec-breakdown .bd-none { padding: var(--sp-2) 0; }
 
-/* narrow effort card: the message count moves to the row's title */
+/* narrow effort card: the message count moves to the row's title (389px: with
+   LIVE beside Ultracode and six-digit counts, all six columns need 384px) */
 .sec-breakdown .bd-effort .pb { container: bde / inline-size; }
-@container bde (max-width: 339px) {
+@container bde (max-width: 389px) {
   .sec-breakdown .bd-eff { grid-template-columns: 14px max-content minmax(32px, 1fr) max-content max-content; column-gap: 8px; }
   .sec-breakdown .bd-em { display: none; }
 }

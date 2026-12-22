@@ -556,8 +556,8 @@ for _ in $(seq 1 14); do summary "$TMP/x.json"; sleep 0.5; done
 P1=$(cxc cxp); U1=$(cxc cxu)
 ok "$([ $((U1 - U0)) = 1 ] && echo 1 || echo 0)" "N3: wham/usage: one 403, then latched ($((U1 - U0)) request(s))"
 ok "$([ $((P1 - P0)) -ge 3 ] && echo 1 || echo 0)" "N3: wham/profiles/me keeps its 1 s cadence meanwhile ($((P1 - P0)) requests in ~7 s)"
-ok "$(jv "$TMP/x.json" 's.codexUsage.status === "ok" && s.codexUsage.limits.status === "expired" && now - s.codexUsage.fetchedAt < 3000 ? 1 : 0')" \
-  "N3: token totals ok and fresh, plan limits expired ($(jv "$TMP/x.json" 's.codexUsage.status + "/" + s.codexUsage.limits.status + " fetched " + (now - s.codexUsage.fetchedAt) + " ms ago"'))"
+ok "$(jv "$TMP/x.json" 's.codexUsage.status === "ok" && s.codexUsage.limits.status === "expired" && s.generatedAt - s.codexUsage.fetchedAt < 3000 ? 1 : 0')" \
+  "N3: token totals ok and fresh, plan limits expired ($(jv "$TMP/x.json" 's.codexUsage.status + "/" + s.codexUsage.limits.status + " fetched " + (s.generatedAt - s.codexUsage.fetchedAt) + " ms before the answer"'))"
 bump "$CXD/auth.json" 20
 for _ in $(seq 1 4); do summary "$TMP/x.json"; sleep 0.5; done
 ok "$([ $(($(cxc cxu) - U1)) = 1 ] && echo 1 || echo 0)" "N3: a changed auth.json -> wham/usage asks once more ($(($(cxc cxu) - U1)))"

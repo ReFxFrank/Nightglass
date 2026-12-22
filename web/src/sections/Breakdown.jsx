@@ -36,7 +36,7 @@ import { Icon } from '../icons.jsx';
 import { modelFamily, FAMILY_META } from '../model-families.js';
 import {
   money, tokens, num, prettyModel, projectBase, effortLabel,
-  EFFORT_LEVELS, EFFORT_RAMP, useMedia, BP,
+  ABOVE_MAX, EFFORT_LEVELS, EFFORT_RAMP, useMedia, BP,
 } from '../lib.js';
 import { AccountSplit, multiAccount } from '../accounts.jsx';
 import './Breakdown.css';
@@ -44,7 +44,10 @@ import './Breakdown.css';
 // Effort buckets in display order. Unknown recorded levels (a future level the
 // UI has no name for) slot in before ultracode so they are never dropped.
 const EFFORT_ORDER = [...EFFORT_LEVELS, 'ultracode', 'default'];
-const HIGH_OR_ABOVE = new Set(['high', 'xhigh', 'max', 'ultra', 'ultracode']);
+const HIGH_OR_ABOVE = new Set(['high', 'xhigh', 'max', ...ABOVE_MAX, 'ultracode']);
+// Levels only Codex has. They earn a legend entry only where a row recorded
+// one, so a Claude-only dashboard keeps the familiar legend.
+const CODEX_ONLY = new Set(['minimal', ...ABOVE_MAX]);
 const effortColor = (k) => EFFORT_RAMP[k] || EFFORT_RAMP.default;
 
 // Share of a total as text: 39.7% · 0.31% (two decimals under 1%) · 0%.
@@ -155,10 +158,7 @@ function ModelTable({ period }) {
     .sort((a, b) => b.cost - a.cost || b.messages - a.messages);
   const total = sum(rows, (r) => r.cost) || period.cost || 0;
   const [shown, toggle] = useClamp(rows, phone ? 5 : 8, 'models');
-  const hasMinimal = rows.some((r) => r.efforts && r.efforts.minimal > 0);
-  // Codex's "ultra" earns a legend entry only where a row recorded it (like
-  // minimal), so a Claude-only dashboard keeps the familiar legend.
-  const hasUltra = rows.some((r) => r.efforts && r.efforts.ultra > 0);
+  const inLegend = (k) => !CODEX_ONLY.has(k) || rows.some((r) => r.efforts && r.efforts[k] > 0);
   // the legend only earns its place when some row carries a recorded level
   const anyEffort = rows.some((r) => r.ultracode > 0 || Object.values(r.efforts || {}).some((n) => n > 0));
 
@@ -219,7 +219,7 @@ function ModelTable({ period }) {
       </div>
       {toggle}
       {anyEffort ? <div className="eff-key" aria-hidden="true">
-        {EFFORT_LEVELS.filter((k) => (k !== 'minimal' || hasMinimal) && (k !== 'ultra' || hasUltra)).map((k) => (
+        {EFFORT_LEVELS.filter(inLegend).map((k) => (
           <span key={k}><i style={{ backgroundColor: effortColor(k) }} />{effortLabel(k)}</span>
         ))}
         <span><i className="hatch" style={{ backgroundColor: effortColor('ultracode') }} />Ultracode</span>
@@ -269,7 +269,7 @@ function EffortPanelBody({ period, liveKey }) {
               <span className="bd-el" role="cell">
                 <i className={cx('bd-ring', k === 'default' && 'def')} aria-hidden="true" style={{ borderColor: effortColor(k) }} />
                 <span className="bd-lab">
-                  <span className={cx('bd-elt', (k === 'ultracode' || k === 'ultra') && 'ultra')}>{effortLabel(k)}</span>
+                  <span className={cx('bd-elt', (k === 'ultracode' || ABOVE_MAX.has(k)) && 'ultra')}>{effortLabel(k)}</span>
                   {k === 'ultracode' ? <Icon name="spark" size={12} className="ustar" /> : null}
                   {live ? <span className="bd-live" title="The level of the session running now">Live</span> : null}
                 </span>

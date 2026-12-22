@@ -29,7 +29,9 @@ opted in and amounts in US dollars, it makes no network calls at all.
   never stored. From Claude Desktop's sessions in `~/.claude/projects`, the account id each
   one records, kept only as the same opaque hash, to tell which account Desktop uses.
 - `~/.codex` (or `CODEX_HOME`): Codex's rollouts (`sessions/` and `archived_sessions/`,
-  compressed `.jsonl.zst` ones included) and, with account meters on, the login token.
+  compressed `.jsonl.zst` ones included) and, with account meters on, the login token of the
+  ChatGPT login in use, and its user and workspace ids to notice a switch (kept in memory as
+  one hash, never shown, logged or saved). Other logins saved in the same file are never used.
 - Claude Desktop's session titles (its `claude-code-sessions` folder in the app's data
   folder), to name Desktop sessions in **Recent sessions**.
 - The other agents' logs (Gemini CLI, Antigravity, Continue, Cline, Roo Code) and your

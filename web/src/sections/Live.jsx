@@ -29,7 +29,7 @@
 // =============================================================================
 import { Badge, EffortLabel, InfoTip, Panel, Arc, Stat, cx } from '../ui.jsx';
 import {
-  BRAND, clockTime, dur, hm, launchInfo, liveStatus, localDateStr, money, num, postJson, prettyModel,
+  BRAND, clockTime, dur, hm, launchInfo, liveStatus, localDateStr, money, moneyTight, num, postJson, prettyModel,
   providerWord, requestRefresh, srcLabel, tokens, useTick,
 } from '../lib.js';
 import { AccountLimits } from '../meters.jsx';
@@ -147,7 +147,7 @@ function burnStat(burn) {
   return (
     <Stat
       label="Burn rate"
-      value={burn ? <>{money(burn.dollarsPerHour)}<small>/h</small></> : '—'}
+      value={burn ? <>{moneyTight(burn.dollarsPerHour)}<small>/h</small></> : '—'}
       size="row"
       title={burn ? 'Spend pace over the last 60 minutes' : 'No activity in the last hour.'}
     />
@@ -241,12 +241,12 @@ function BlockCard({ cb, burn, viewOnly, metersOn, noLimit }) {
         </Arc>
       </div>
       <div className="lv-stats">
-        <Stat label="Spent" value={money(cb.cost)} size="row" />
+        <Stat label="Spent" value={moneyTight(cb.cost)} title={money(cb.cost)} size="row" />
         {burnStat(burn)}
         <Stat
           label={free ? 'At end' : 'At reset'}
           title={AT_RESET_INFO}
-          value={atReset != null ? money(atReset) : '—'}
+          value={atReset != null ? moneyTight(atReset) : '—'}
           size="row"
         />
       </div>

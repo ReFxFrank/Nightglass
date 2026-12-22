@@ -94,12 +94,12 @@ lines.push({ type: "assistant", timestamp: "2026-09-23T11:00:00.000Z",
 lines.push({ type: "assistant", timestamp: "2026-09-23T12:00:00.000Z",
   sessionId: "s55-s", requestId: "rs55", cwd: "/p",
   message: { id: "ms55", model: "claude-sonnet-5-5", usage: { input_tokens: 1000000, output_tokens: 1000000 } } });
-// A point release Burnglass has NO row for (hypothetical claude-sonnet-5-6):
+// A point release Burnglass has NO row for (hypothetical claude-sonnet-5-99):
 // it borrows the Sonnet 5 row (2/10) (1M+1M = 12) as the closest estimate, but must
 // be LOGGED — silently, this is how Opus 5.5 hid on the Opus 5 rate.
 lines.push({ type: "assistant", timestamp: "2026-09-23T12:30:00.000Z",
   sessionId: "s56-s", requestId: "rs56", cwd: "/p",
-  message: { id: "ms56", model: "claude-sonnet-5-6", usage: { input_tokens: 1000000, output_tokens: 1000000 } } });
+  message: { id: "ms56", model: "claude-sonnet-5-99", usage: { input_tokens: 1000000, output_tokens: 1000000 } } });
 // Version-stamped Vertex id: claude-3-5-sonnet-v2@20241022 -> the 3.5 Sonnet
 // row (3/15 -> 1M+1M = 18) SILENTLY (a -v2 stamp is not a point release).
 lines.push({ type: "assistant", timestamp: "2026-09-23T13:00:00.000Z",
@@ -368,8 +368,8 @@ const o55 = (sepM.byModel || {})["claude-opus-5-5"];
 ok(o55 && Math.abs(o55.cost - 72.2) < 0.005, "opus-5-5: 4/20 + 0.05x read (24.20) + fast 8/40 (48) = 72.20 (got " + (o55 ? o55.cost.toFixed(2) : "missing") + ")");
 const s55 = (sepM.byModel || {})["claude-sonnet-5-5"];
 ok(s55 && Math.abs(s55.cost - 12) < 0.005, "claude-sonnet-5-5 has its own row: 2/10 = 12 (got " + (s55 ? s55.cost.toFixed(2) : "missing") + ")");
-const s56 = (sepM.byModel || {})["claude-sonnet-5-6"];
-ok(s56 && Math.abs(s56.cost - 12) < 0.005, "claude-sonnet-5-6 (no row) borrows Sonnet 5 2/10 = 12 (got " + (s56 ? s56.cost.toFixed(2) : "missing") + ")");
+const s56 = (sepM.byModel || {})["claude-sonnet-5-99"];
+ok(s56 && Math.abs(s56.cost - 12) < 0.005, "claude-sonnet-5-99 (no row) borrows Sonnet 5 2/10 = 12 (got " + (s56 ? s56.cost.toFixed(2) : "missing") + ")");
 for (const [m, want] of Object.entries({ "gpt-6-sol": 20.4, "gpt-6-luna": 0.51, "gpt-daybreak-red-latest": 10.3125,
     "gpt-daybreak-blue-latest": 20.4, "gpt-5.2": 14.175, "gpt-5.2-codex": 14.175, "gpt-5.2-pro": 170.1, "us.openai.gpt-5.5": 8.75, "claude-3-5-sonnet-v2@20241022": 18 })) {
   const r = (sepM.byModel || {})[m];
@@ -403,11 +403,11 @@ ok(typeof ofp === "number" && Math.abs(ofp - 48) < 0.005, "October fast premium 
 // — the guard must be VISIBLE (warn), every listed model must price silently.
 const unk = log.split("\n").filter((l) => /unknown model/.test(l));
 ok(!unk.some((l) => /fable-5-2|mythos-5-2|haiku-5-5|fable-5@/.test(l)), "fable-5-2 / mythos-5-2 / haiku-5-5 / dated fable-5 price silently (own rows)");
-const deliberate = /gemini-3\.6-flash-lite|gemini-2\.5-flash-preview-tts|claude-sonnet-5-6/;
+const deliberate = /gemini-3\.6-flash-lite|gemini-2\.5-flash-preview-tts|claude-sonnet-5-99/;
 ok(unk.length === 3 && unk.every((l) => deliberate.test(l)),
    "exactly the three deliberate unknown-model warnings, nothing else (got " + unk.length + ": " + unk.join(" | ") + ")");
 ok(!unk.some((l) => /claude-sonnet-5-5/.test(l)), "claude-sonnet-5-5 prices silently (its own row)");
-ok(unk.some((l) => /claude-sonnet-5-6.*priced as "claude-sonnet-5"/.test(l)),
+ok(unk.some((l) => /claude-sonnet-5-99.*priced as "claude-sonnet-5"/.test(l)),
    "the point-release warning names the row it borrowed (not a false \"__default__\")");
 process.exit(fail);
 ' "$TMP"

@@ -913,7 +913,7 @@ ok(hd2 && Math.abs(hd2.total - 24) < 1e-9, "H1: configuring the old name again i
 // ---- R1 rename notice, health brand, accepted mutation headers
 {
   const r1 = J("r1.json") || {}, mk1 = J("r1-marker1.json") || {}, mk2 = J("r1-marker2.json") || {};
-  ok(r1.brand === "Nightglass" && r1.rename && r1.rename.from === "Burnglass" && Number.isFinite(r1.rename.at) && Math.abs(Date.now() - r1.rename.at) < 120e3,
+  ok(r1.brand === "Nightglass" && r1.rename && r1.rename.from === "Burnglass" && Number.isFinite(r1.rename.at) && Math.abs(r1.generatedAt - r1.rename.at) < 120e3, // server time: this check can run minutes later on a busy PC
      "R1: an existing home gets payload.rename {from: Burnglass, at: now} (" + JSON.stringify(r1.rename) + ")");
   ok(mk1.from === "Burnglass" && mk1.fresh !== true && mk1.at === (r1.rename || {}).at && typeof mk1.by === "string",
      "R1: marker renamed-to-nightglass.json written once, not fresh (" + JSON.stringify(mk1) + ")");

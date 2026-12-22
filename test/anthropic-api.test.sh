@@ -23,6 +23,10 @@
 #   K  disable deletes the store; the source leaves the live figures.
 #   L  the archive seals an API day only once billed covers ALL of it.
 #   M  refused while the live home IS ~/.pulse.
+#   R  the hourly report's split by speed: asked for with the fast-mode beta
+#      header, a report that refuses it (400) is read without (and not asked
+#      again this session); Anthropic's own reason for a refused read reaches
+#      the payload and the log, cleaned, never with a key in it.
 # Owns ports 5161 (mock) + 5162–5164 (servers); fails fast if one is busy.
 # Windows (Git Bash): HOME, USERPROFILE, APPDATA, LOCALAPPDATA and TEMP live
 # in the temp dir; servers start only once os.homedir() is that fake home.
@@ -406,6 +410,49 @@ post "$B/api/anthropic-api/enable" > /dev/null
 [ "$(J "$PH/anthropic-api.json" 'String(j.billedFrom === null && j.billedThrough === null && j.revisedAt === 0)')" = "true" ] \
   && pass "N10: data_refreshed_at null leaves billedFrom unset (the backfill runs again)" || fail "N10: store $(J "$PH/anthropic-api.json" '[j.billedFrom,j.billedThrough,j.revisedAt]')"
 curl -s "http://127.0.0.1:$MPORT/__refreshed?hoursAgo=5" > /dev/null
+post "$B/api/shutdown" > /dev/null
+for _ in $(seq 1 50); do curl -s -o /dev/null "$B/api/health" || break; sleep 0.1; done
+
+# ---- R: the hourly report's split by speed (server 5: estimates due on every read) ---
+export PULSE_ANTHROPIC_ADMIN_ESTIMATE_MS=0
+start_server $PORT3 "$TMP/server5.log" || { echo "FAIL  server 5 did not start"; exit 1; }
+unset PULSE_ANTHROPIC_ADMIN_ESTIMATE_MS
+B="http://127.0.0.1:$PORT3"
+stat() { mstats | node -pe 'JSON.parse(require("fs").readFileSync(0)).'"$1"; }
+curl -s "http://127.0.0.1:$MPORT/__mode?set=fastrow" > /dev/null
+curl -s "http://127.0.0.1:$MPORT/__reset" > /dev/null
+post "$B/api/anthropic-api/enable" > "$TMP/ra.json"
+summary "$TMP/ra2.json"
+[ "$(J "$TMP/ra.json" 'String(j.anthropicApi.estimateError)')/$(apicost "$TMP/ra2.json")/$(stat speedNoBeta)" = "null/81.135/0" ] \
+  && pass "R: split by speed with the fast-mode beta header: a fast hour is estimated at the fast price (+\$40)" \
+  || fail "R: fast row: $(J "$TMP/ra.json" 'j.anthropicApi.estimateError') / $(apicost "$TMP/ra2.json") / $(stat speedNoBeta) request(s) without the header"
+curl -s "http://127.0.0.1:$MPORT/__mode?set=nospeed" > /dev/null
+curl -s "http://127.0.0.1:$MPORT/__reset" > /dev/null
+post "$B/api/anthropic-api/enable" > "$TMP/rb.json"
+summary "$TMP/rb2.json"
+[ "$(J "$TMP/rb.json" 'j.anthropicApi.status+"/"+j.anthropicApi.estimateError')/$(apicost "$TMP/rb2.json")" = "ok/null/61.135" ] \
+  && pass "R: a report that refuses the split is read without it (the fast hour at the standard price, +\$20)" \
+  || fail "R: refused split: $(J "$TMP/rb.json" '[j.anthropicApi.status,j.anthropicApi.estimateError]') / $(apicost "$TMP/rb2.json")"
+grep -q 'refused the split by speed (HTTP 400: group_by: speed is not available for this organization);' "$TMP/server5.log" \
+  && pass "R: ...and the log says so, with Anthropic's reason" || fail "R: log: $(grep 'anthropic api' "$TMP/server5.log" | tail -3)"
+# Every further payload reads the estimates again (interval 0): without asking for the split.
+RN=$(stat report)
+for _ in $(seq 1 60); do summary "$TMP/rc.json"; [ "$(stat report)" -gt $((RN + 2)) ] && break; sleep 0.1; done
+[ "$(stat report)" -gt $((RN + 2)) ] && [ "$(stat speedRefused)" = "1" ] && [ "$(grep -c 'refused the split by speed' "$TMP/server5.log")" = "1" ] \
+  && pass "R: ...asked for once per session, logged once" || fail "R: refused $(stat speedRefused) time(s) in $(stat report) report requests"
+curl -s "http://127.0.0.1:$MPORT/__mode?set=r400" > /dev/null
+post "$B/api/anthropic-api/enable" > "$TMP/rd.json"
+[ "$(J "$TMP/rd.json" 'j.anthropicApi.status+"|"+j.anthropicApi.estimateError')" = "ok|hourly estimate read failed: HTTP 400: starting_at: too far back for [key] or [key]" ] \
+  && pass "R: a refused read says why, on one line and without any key" || fail "R: reason: $(J "$TMP/rd.json" 'j.anthropicApi.estimateError')"
+grep -q 'hourly estimate read failed: HTTP 400: starting_at: too far back for \[key\] or \[key\]' "$TMP/server5.log" && pass "R: ...in the log too" || fail "R: log: $(tail -2 "$TMP/server5.log")"
+curl -s "http://127.0.0.1:$MPORT/__mode?set=r400html" > /dev/null
+post "$B/api/anthropic-api/enable" > "$TMP/re.json"
+[ "$(J "$TMP/re.json" 'j.anthropicApi.estimateError')" = "hourly estimate read failed: HTTP 400" ] && pass "R: an error page that isn't Anthropic's adds no text" || fail "R: HTML error: $(J "$TMP/re.json" 'j.anthropicApi.estimateError')"
+curl -s "http://127.0.0.1:$MPORT/__mode?set=r400reset" > /dev/null
+post "$B/api/anthropic-api/enable" > "$TMP/rf.json"
+[ "$(J "$TMP/rf.json" 'j.anthropicApi.estimateError')" = "hourly estimate read failed: HTTP 400" ] && pass "R: a connection that breaks mid-reason keeps the status (and the second read)" || fail "R: reset mid-reason: $(J "$TMP/rf.json" 'j.anthropicApi.estimateError')"
+cat "$TMP/rd.json" "$TMP/re.json" "$TMP/rf.json" "$TMP/server5.log" | grep -q "DO-NOT-LOG\|OTHER_key" && fail "B: a key in server 5's replies or log" || pass "B: key not in server 5's replies or log"
+curl -s "http://127.0.0.1:$MPORT/__mode?set=ok" > /dev/null
 post "$B/api/shutdown" > /dev/null
 for _ in $(seq 1 50); do curl -s -o /dev/null "$B/api/health" || break; sleep 0.1; done
 

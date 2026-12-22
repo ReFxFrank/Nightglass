@@ -1,5 +1,48 @@
 # Changelog
 
+## v3.0.8 — Opus 5.6, Sonnet 5.6 and the latest Codex
+
+- **Opus 5.6 and Sonnet 5.6 have their own prices** (Anthropic released both on December 21):
+  $4 / $20 and $2 / $10 per million tokens, cache reads at 5% of the input price. Before, both
+  borrowed an older model's price and read too high: Opus 5.6 counted as Opus 5 ($5 / $25,
+  cache reads at 10%). Usage still in your logs is re-priced by itself. Opus 5.6 runs fast
+  on Google Cloud only ($8 / $40, Anthropic's rate there); everywhere else it runs at
+  standard speed even with `/fast` on, and is priced that way.
+- **OpenAI:** new prices for GPT-6.2 Cyber ($40 / $200), GPT-6.3 Astra for Law ($8 / $40, a
+  promotional price through March 31, 2027) and `chat-latest` ($5 / $30). Every other price
+  on Anthropic's and OpenAI's lists was checked again on December 21, with no changes.
+- **ChatGPT and Codex now share one allowance** on ChatGPT Pro and Business (OpenAI is moving
+  Plus over), so your Codex bars also move when you use ChatGPT. The help text says so now.
+- **Anthropic's holiday offer** (Claude usage counts half toward your plan's limits until
+  January 3) shows in the limit bars by itself. Prices, and so your spend, don't change.
+- **Codex's Persistent mode** (GPT-6.3 Astra, Codex 0.178.0) shows as its own effort level,
+  *Persistent*, above *Ultra*.
+- **Switching between ChatGPT logins in Codex** (0.178.0 or later can save a second one) is
+  noticed at the next refresh when account meters are on: the old login's limits and token
+  totals are dropped and the new one's are read at once. Before, the old numbers could stay
+  for 10 minutes, or up to an hour after a rate limit. When a plan loses one of its limit
+  windows, that bar goes at once too.
+- **The taskbar strip follows a login switch too.** After you changed the Codex or Claude
+  Code login, it could keep the old login's bars until the new one's were read, or for hours
+  when that read failed.
+- **Long Claude Code sessions take less work and memory.** Claude Code also logs what it
+  sends to the model, about a third of a long session's transcript. Nightglass now skips
+  that without processing it, and reads large files in pieces. On an 86 MB transcript a
+  refresh takes about 0.2 s instead of 0.3 s and half the memory. A transcript over about
+  500 MB, which could never be read before, is now counted.
+- **Saved files aren't usage.** A `.jsonl` file Claude Code keeps beside its transcripts
+  (tool output, MCP results, files from a connector) is no longer read as one.
+- **Anthropic API usage: an estimate that kept failing.** Anthropic's hourly report could
+  refuse Nightglass's request every time (HTTP 400), so usage showed up only once it was
+  billed, 4–24 hours later. The request now carries the header that report's split by speed
+  was documented with, and a report that still refuses the split is read without it
+  (fast-mode calls then count at the standard price until they're billed). When Anthropic
+  refuses a read, *System* and the log now say why.
+- **Large numbers fit again** in windows about 1280 to 1500 px wide: message counts in
+  *Models* touched the token column, the *Effort* table ran past its card, and the 5-hour
+  block's burn rate and estimate were cut off (the burn rate on phones too). From $1,000 up,
+  the block's three main figures show no cents.
+
 ## v3.0.7 — Accounts used only in the desktop app
 
 - **An account you use only in the Claude desktop app is now listed.** Before, an account

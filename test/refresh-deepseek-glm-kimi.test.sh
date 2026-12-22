@@ -158,8 +158,8 @@ ok(near(cost("glm-5.5", D, io), 4.2), "E: unlisted glm-5.5 borrows glm-5 (4.2)")
 ok(warns.some((w) => /unknown model "glm-5\.5" .*priced as "glm-5"/.test(w)), "E: …and it is LOGGED as priced as glm-5");
 ok(near(cost("kimi-k3.2-pro", D, io), 18), "E: unlisted kimi-k3.2-pro borrows kimi-k3");
 ok(warns.some((w) => /unknown model "kimi-k3\.2-pro" .*priced as "kimi-k3"/.test(w)), "E: …and it is LOGGED as priced as kimi-k3");
-cost("claude-sonnet-5-6", D, io);
-ok(warns.some((w) => /claude-sonnet-5-6.*priced as "claude-sonnet-5"/.test(w)), "E: the claude-* point-release warning is unchanged");
+cost("claude-sonnet-5-99", D, io);
+ok(warns.some((w) => /claude-sonnet-5-99.*priced as "claude-sonnet-5"/.test(w)), "E: the claude-* point-release warning is unchanged");
 ok(warns.length === 3, "E: exactly those three warnings (got " + warns.length + ": " + warns.join(" | ") + ")");
 process.exit(fail);
 ' "$ROOT"

@@ -27,12 +27,14 @@ fs.writeFileSync(process.argv[1] + "/projects/demo/s.jsonl", [
 PAYLOAD='{"model":{"display_name":"Opus","id":"claude-opus-4-8"},"workspace":{"current_dir":"/p"},"context_window":{"used_percentage":25},"session_id":"s1","rate_limits":{"seven_day":{"used_percentage":55}}}'
 strip() { sed -r 's/\x1b\[[0-9;]*m//g'; }
 
-node "$ROOT/test/mocks/mock-meters.js" >/dev/null 2>&1 & MOCK=$!
+MOCKP=${METERS_MOCK_PORT:-4870} # shared by meters + statusline; set it when 4870 is taken
+if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$MOCKP/"; then echo "FAIL  port $MOCKP is busy (METERS_MOCK_PORT picks another)"; exit 1; fi
+node "$ROOT/test/mocks/mock-meters.js" $MOCKP >/dev/null 2>&1 & MOCK=$!
 sleep 0.4
 
 PORT=4888
 PULSE_HOME=$PH CLAUDE_DIR=$CL CODEX_DIR=$TMP/no-codex \
-PULSE_METERS_API=http://127.0.0.1:4870/usage-ok PULSE_METERS_CACHE_MS=500 \
+PULSE_METERS_API=http://127.0.0.1:$MOCKP/usage-ok PULSE_METERS_CACHE_MS=500 \
 node "$ROOT/server.js" --port $PORT --no-update-check >"$TMP/srv.log" 2>&1 &
 SRV=$!
 sleep 2

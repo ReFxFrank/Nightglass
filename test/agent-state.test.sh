@@ -311,7 +311,8 @@ if [ "$WIN" = 1 ]; then
   case "$NODEPP" in ''|*[!0-9]*) refuse "NODEPP is not a pid ($NODEPP)" ;; esac
   case "$(winimg "$NODEPP")" in node.exe|Node.exe|NODE.EXE) ;; *) refuse "NODEPP $NODEPP is not a live node.exe" ;; esac
 else
-  node -e 'setTimeout(()=>{},300000)' & NODEP=$!   # a live process whose image IS node
+  # a live process whose image IS node (Node 24 on Linux calls its main thread MainThread, and ps prints that)
+  node -e 'process.title="node";setTimeout(()=>{},300000)' & NODEP=$!
   NODEPP=$NODEP
 fi
 fx3() { node "$FX" "$CL" "$CX" "$1" "$SHELLP" "$NODEPP"; sleep 0.05; }

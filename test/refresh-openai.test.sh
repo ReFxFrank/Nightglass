@@ -1,11 +1,12 @@
 #!/bin/bash
-# v2.5.0 OpenAI price refresh (re-verified 2026-12-11 against OpenAI's pricing
+# v2.5.0 OpenAI price refresh (re-verified 2026-12-21 against OpenAI's pricing
 # page, model pages, API changelog and deprecations page, and Codex's model
 # catalog):
 #   A  new rows price SILENTLY at their published rates — GPT-6.3 Astra,
-#      GPT-6.2 Astra/Sol, GPT-6.1 Terra, GPT-6 Cyber, gpt-5.5-cyber-preview,
-#      the Law / Healthcare configurations and GPT-6 Rosalind (cached rate,
-#      30-minute cache write, >272K tier, Fast where published);
+#      GPT-6.2 Astra/Sol/Cyber, GPT-6.1 Terra, GPT-6 Cyber,
+#      gpt-5.5-cyber-preview, chat-latest, the Law / Healthcare configurations
+#      and GPT-6 Rosalind (cached rate, 30-minute cache write, >272K tier,
+#      Fast where published);
 #   B  Ultrafast: GPT-6.1 Sol 6×; GPT-6.2 Astra/Sol at the 3× promo before
 #      2027-03-01T08:00Z and 6× from then (an EXCLUSIVE untilMs step keyed on
 #      the entry's own timestamp); rows without Ultrafast price standard;
@@ -16,9 +17,10 @@
 #      gpt-4.1 (1.75×), 4.1-mini (1.75×), 4o (1.7×), 4o-mini (5/3×), none on
 #      4.1-nano; a dated 4o snapshot inherits its row's multiplier;
 #   E  fast-mode premium and cache economics follow the new multipliers;
-#   F  Codex's "ultra" reasoning effort passes through to the payload, and the
-#      web effort ramp (web/src/effort.js) ranks it above max under its own
-#      name — never as Claude Code's "Ultracode".
+#   F  Codex's "ultra" and "persistent" (Persistent mode, 0.178.0) reasoning
+#      efforts pass through to the payload, and the web effort ramp
+#      (web/src/effort.js) ranks them above max under their own names — never
+#      as Claude Code's "Ultracode".
 # Every entry is pinned to a fixed date (never Date.now()), TZ=UTC so an
 # entry-local date equals its UTC date. Owns port 5121 (range 5121-5129) and
 # fails fast if it is busy. No network: --no-update-check, no mocks needed.
@@ -139,6 +141,15 @@ roll("dec-63", Date.parse("2026-12-11T00:00:00Z"), [
   ["gpt-6.3-astra", K, M, 0, 0, "priority"],         // Fast 2x -> 81.6
   ["gpt-6.3-astra", K, M, 0, 0, "ultrafast"],        // no Ultrafast -> standard 40.8
 ]);
+// GPT-6.2 Cyber + GPT-6.3 Astra for Law (listed 2026-12-21), Persistent mode
+roll("dec-21", Date.parse("2026-12-21T12:00:00Z"), [
+  ["gpt-6.2-cyber", K, M, K, 0, null],               // 4 + 200 + 0.2 (cached at 5%) = 204.2
+  // 200K uncached + 100K written = 300K prompt > 272K, no Fast: 0.2 x 80 + 0.1 x 50 x 2 + 0.1 x 300 = 56
+  ["gpt-6.2-cyber", 2 * K, K, 0, K, "priority"],
+  ["gpt-6.3-astra-law", K, M, 0, K, "priority"],     // Law = Standard only: 0.8 + 40 + 0.1 x 10 = 41.8
+  ["chat-latest", 3 * K, K, 0, 0, "priority"],       // no long-context tier, no Fast: 0.3 x 5 + 0.1 x 30 = 4.5
+  ["gpt-6.3-astra", K, M, 0, 0, null, "persistent"], // 40.8, effort "persistent"
+]);
 ' "$CX"
 
 node "$ROOT/server.js" --port $PORT --no-update-check >"$TMP/srv.log" 2>&1 & SRV=$!
@@ -186,7 +197,10 @@ for (const [m, want, why] of [
   ["gpt-4o", 23.375, "Fast 1.7x"], ["gpt-4o-mini", 1.375, "Fast 5/3x"],
   ["gpt-4.1-nano", 0.525, "no Fast row -> standard"],
   ["gpt-4o-2024-08-06", 23.375, "dated snapshot inherits the 4o Fast multiplier"],
-  ["gpt-6.3-astra", 163.24, "40.84 + Fast 81.6 + Ultrafast-without-price 40.8"],
+  ["gpt-6.3-astra", 204.04, "40.84 + Fast 81.6 + Ultrafast-without-price 40.8 + a Persistent turn 40.8"],
+  ["gpt-6.2-cyber", 260.2, "204.2 (cached at 5%) + >272K incl. a 1.25x write, no Fast 56"],
+  ["gpt-6.3-astra-law", 41.8, "GPT-6.3 Astra rates, 1.25x write, no Fast"],
+  ["chat-latest", 4.5, "$5/$30, no long-context tier, no Fast"],
 ]) chk("2026-12", m, want, why);
 
 // ---- E: fast-mode premium and cache economics ---------------------------------------
@@ -197,7 +211,8 @@ ok(near(fp("2026-10"), 52.35), "Oct fast premium = 51 + 1.35 + 0 = 52.35 (got " 
 // 6.2 Astra Healthcare 40.8, 6 Astra Healthcare UF 0, 6.1 Sol Healthcare 10.2, Rosalind 0 = 155.7
 ok(near(fp("2026-11"), 155.7), "Nov fast premium = 20.4 + 2.7 + 81.6 + 40.8 + 10.2 = 155.7 (got " + fp("2026-11") + ")");
 // Dec: 4.1 7.875 + 4.1-mini 1.575 + 4o 9.625 + 4o-mini 0.55 + nano 0 + dated 4o 9.625
-// + 6.3 Astra Fast 40.8 (its "ultrafast" turn and the cyber-preview "priority" turn add 0) = 70.05
+// + 6.3 Astra Fast 40.8 (its "ultrafast" turn and the "priority" turns on cyber-preview, 6.2 Cyber,
+// 6.3 Astra Law and chat-latest add 0) = 70.05
 ok(near(fp("2026-12"), 70.05), "Dec fast premium = 29.25 (4.x) + 40.8 (6.3 Astra) = 70.05 (got " + fp("2026-12") + ")");
 const cs = (k) => mon(k).cacheSavings || {};
 // The only cache write in November: Cyber 100K x $20 x 0.25 x 2 (long context) = 1.0
@@ -205,15 +220,19 @@ ok(near(cs("2026-11").writePremium, 1.0), "Nov cache-write premium = Cyber 1.25x
 // Nov reads: 6.2 Sol 100K x (2 - 0.10) + 6.2 Astra 100K x (8 - 0.40) = 0.19 + 0.76 = 0.95 (the 5% cached rates)
 ok(near(cs("2026-11").saved, 0.95), "Nov cache saving uses the 5% cached rates: 0.19 + 0.76 = 0.95 (got " + cs("2026-11").saved + ")");
 // Dec reads scale with the Fast multiplier: 4.1 1.5x1.75 + 4.1-mini 0.3x1.75 + 4o 1.25x1.7 + 4o-mini 0.075x5/3
-// + nano 0.075 + dated 4o 2.125 + 6.3 Astra 0.1 x 7.6 = 2.625 + 0.525 + 2.125 + 0.125 + 0.075 + 2.125 + 0.76 = 8.36
-ok(near(cs("2026-12").saved, 8.36), "Dec cache saving scales with each Fast multiplier = 8.36 (got " + cs("2026-12").saved + ")");
+// + nano 0.075 + dated 4o 2.125 + 6.3 Astra 0.1 x 7.6 = 2.625 + 0.525 + 2.125 + 0.125 + 0.075 + 2.125 + 0.76 = 8.36,
+// + 6.2 Cyber 0.1 x (40 - 2) = 3.8 -> 12.16
+ok(near(cs("2026-12").saved, 12.16), "Dec cache saving scales with each Fast multiplier = 12.16 (got " + cs("2026-12").saved + ")");
 
-// ---- F: Codex "ultra" effort passes through -------------------------------------------
+// ---- F: Codex "ultra" and "persistent" efforts pass through ----------------------------
 const oct = mon("2026-10");
 const us = (oct.effortSpend || {}).ultra;
 ok(us && us.messages === 1 && near(us.cost, 61.2), "Oct effortSpend has an \"ultra\" bucket (1 msg, $61.2) (got " + JSON.stringify(us) + ")");
 const ef = (byM("2026-10", "eu.openai.gpt-6.1-sol") || {}).efforts || {};
 ok(ef.ultra === 1 && !(oct.effortSpend || {}).ultracode, "the model row counts effort \"ultra\" and nothing is filed as ultracode (got " + JSON.stringify(ef) + ")");
+const ps = (mon("2026-12").effortSpend || {}).persistent;
+ok(ps && ps.messages === 1 && near(ps.cost, 40.8), "Dec effortSpend has a \"persistent\" bucket (1 msg, $40.8) (got " + JSON.stringify(ps) + ")");
+ok(((byM("2026-12", "gpt-6.3-astra") || {}).efforts || {}).persistent === 1, "the GPT-6.3 Astra row counts effort \"persistent\"");
 
 // ---- every new id prices silently ------------------------------------------------------
 const unk = log.split("\n").filter((l) => /unknown model/.test(l));
@@ -244,6 +263,7 @@ eq(c("gpt-6-sol", "2026-12-01T12:00:00Z", UF), 10.2, "GPT-6 Sol still has no Ult
 for (const [m, want, why] of [
   ["gpt-6.3-astra", 1, "1.25 x $8"], ["gpt-6.2-astra", 1, "1.25 x $8"], ["gpt-6.2-sol", 0.25, "1.25 x $2"],
   ["gpt-6.1-terra", 0.125, "1.25 x $1"], ["gpt-6-cyber", 2.5, "1.25 x $20"], ["gpt-6-rosalind", 1.25, "1.25 x $10"],
+  ["gpt-6.2-cyber", 5, "1.25 x $40"], ["gpt-6.3-astra-law", 1, "1.25 x $8"],
   ["gpt-6.2-astra-law", 1, "1.25 x $8"], ["gpt-6.2-sol-healthcare", 0.25, "1.25 x $2"],
   ["gpt-6-astra-law", 1, "no published write price -> plain input $10"], ["gpt-6.1-sol-healthcare", 0.2, "plain input $2"],
   ["gpt-5.5-cyber-preview", 1.25, "plain input $12.50"],
@@ -278,22 +298,24 @@ const { pathToFileURL } = require("url");
 const src = (f) => fs.readFileSync(path.join(root, "web", "src", f), "utf8");
 const lib = src("lib.js"), ui = src("ui.jsx"), bd = src(path.join("sections", "Breakdown.jsx")), act = src(path.join("sections", "Activity.jsx"));
 const reexp = (lib.match(/export\s*\{([^}]*)\}\s*from\s*["\x27]\.\/effort\.js["\x27]/) || [])[1] || "";
-ok(["EFFORT_LEVELS", "EFFORT_RAMP", "effortLabel", "effortBars", "effortRank"].every((n) => new RegExp("\\b" + n + "\\b").test(reexp)),
+ok(["ABOVE_MAX", "EFFORT_LEVELS", "EFFORT_RAMP", "effortLabel", "effortBars", "effortRank"].every((n) => new RegExp("\\b" + n + "\\b").test(reexp)),
    "lib.js re-exports the effort helpers from effort.js (got {" + reexp.trim() + "})");
 const fnBody = (ui.match(/export function EffortLabel[\s\S]*?\n\}/) || [""])[0];
 ok(fnBody && !/["\x27]ultracode["\x27]\s*:/.test(fnBody) && /effortLabel\(lv\)/.test(fnBody),
    "ui.jsx EffortLabel names the level itself — \"ultra\" is never swapped for ultracode");
-ok(/HIGH_OR_ABOVE = new Set\([^)]*["\x27]ultra["\x27]/.test(bd), "Breakdown counts ultra as high-or-above");
+ok(/HIGH_OR_ABOVE = new Set\([^)]*\.\.\.ABOVE_MAX/.test(bd), "Breakdown counts the levels above max as high-or-above");
+ok(/CODEX_ONLY = new Set\([^)]*\.\.\.ABOVE_MAX/.test(bd) && /EFFORT_LEVELS\.filter\(inLegend\)/.test(bd), "Breakdown lists a Codex-only level only where a row recorded it");
 ok(/\beffortRank\b/.test(act) && !/EFFORT_LEVELS\.indexOf/.test(act), "Activity sorts session efforts with the shared effortRank");
 import(pathToFileURL(path.join(root, "web", "src", "effort.js")).href).then((m) => {
   const L = m.EFFORT_LEVELS;
-  ok(L.indexOf("ultra") === L.length - 1 && L.indexOf("max") === L.length - 2, "EFFORT_LEVELS ends max, ultra (got " + L.join(",") + ")");
-  ok(m.effortRank("ultra") > m.effortRank("max") && m.effortRank("persistent") === -1, "effortRank: ultra above max; an unknown level ranks last");
-  ok(m.effortBars("ultra") === 5 && m.effortBars("max") === 5 && m.effortBars("ultracode") === 5 && m.effortBars("persistent") === 0, "effortBars: ultra lights all five bars");
-  ok(m.effortLabel("ultra") === "Ultra" && m.effortLabel("ultracode") === "Ultracode" && m.effortLabel("xhigh") === "Extra high", "effortLabel: Ultra / Ultracode / Extra high");
-  ok(m.EFFORT_RAMP.ultra === "var(--ef5)" && m.EFFORT_RAMP.max === "var(--ef5)", "EFFORT_RAMP.ultra is the top ramp step");
-  const sorted = ["low", "ultra", "persistent", "max"].sort((a, b) => m.effortRank(b) - m.effortRank(a));
-  ok(sorted.join(",") === "ultra,max,low,persistent", "session levels sort ultra, max, low, then unknown (got " + sorted.join(",") + ")");
+  ok(L.slice(-3).join(",") === "max,ultra,persistent", "EFFORT_LEVELS ends max, ultra, persistent — Codex picker order (got " + L.join(",") + ")");
+  ok([...m.ABOVE_MAX].join(",") === "ultra,persistent", "ABOVE_MAX = ultra, persistent");
+  ok(m.effortRank("persistent") > m.effortRank("ultra") && m.effortRank("ultra") > m.effortRank("max") && m.effortRank("mystery") === -1, "effortRank: persistent above ultra above max; an unknown level ranks last");
+  ok(["max", "ultra", "persistent", "ultracode"].every((k) => m.effortBars(k) === 5) && m.effortBars("mystery") === 0, "effortBars: ultra and persistent light all five bars, an unknown level none");
+  ok(m.effortLabel("ultra") === "Ultra" && m.effortLabel("persistent") === "Persistent" && m.effortLabel("ultracode") === "Ultracode" && m.effortLabel("xhigh") === "Extra high", "effortLabel: Ultra / Persistent / Ultracode / Extra high");
+  ok(["max", "ultra", "persistent"].every((k) => m.EFFORT_RAMP[k] === "var(--ef5)"), "EFFORT_RAMP: ultra and persistent sit on the top ramp step");
+  const sorted = ["low", "ultra", "mystery", "persistent", "max"].sort((a, b) => m.effortRank(b) - m.effortRank(a));
+  ok(sorted.join(",") === "persistent,ultra,max,low,mystery", "session levels sort persistent, ultra, max, low, then unknown (got " + sorted.join(",") + ")");
   process.exit(fail);
 }).catch((e) => { console.log("FAIL  could not import web/src/effort.js: " + e.message); process.exit(1); });
 ' "$TMP" "$ROOT"

@@ -260,16 +260,24 @@ chatgpt.com's statistics are from an earlier day, the card says "as of" that day
 of them is unavailable, a short note says so. Anthropic's API exposes percentages only, so
 there's no Claude equivalent.
 
+If Codex holds more than one ChatGPT login (0.178.0 or later), these numbers are those of the
+login in use, and with account meters on so are the limits below. When you switch, Nightglass
+drops the old login's readings and local limit snapshots, and asks for the new login's at the
+next refresh. The snapshots don't say which login they came from: a Codex session still
+running on the old login can bring that login's limits back until the next reading from
+`chatgpt.com` that lists a window. With account meters off, the limits below follow the new
+login only once Codex has run a turn on it.
+
 Consent is explicit: turning meters on **from the dashboard** sets both
 `accountMeters` and `codexAccountUsage`. A config from before Pulse 1.6.0 that only has
 `accountMeters` keeps the ChatGPT call off until you toggle the switch again.
 
 ## Codex limits (automatic)
 
-Every Codex turn records a snapshot of your ChatGPT plan's Codex allowance (the 5-hour
-and weekly windows) in its rollout log. Nightglass shows the newest reading of each window
-in the grid automatically: no login, nothing leaves your machine. A turn that reports only
-one window keeps the other from an earlier turn until that window resets. The bars are
+Every Codex turn records a snapshot of your ChatGPT plan's allowance (the 5-hour and weekly
+windows, or only the weekly one on Pro and Business Premium) in its rollout log. Nightglass
+shows the newest reading of each window in the grid automatically: no login, nothing leaves
+your machine. A turn that reports only one window keeps the other from an earlier turn until that window resets. The bars are
 labelled *snapshot* with how fresh it is; run any Codex turn to refresh it. A window that
 rolled over since the snapshot shows as stale rather than as a made-up number. Windows are
 named by their length, so a plan whose first window is the weekly one shows it as weekly.
@@ -279,12 +287,17 @@ With **Account meters** on, Nightglass also reads your plan's Codex limits from
 `chatgpt.com`. This is the same reading as Codex's `/status`, taken every 5 minutes while
 the dashboard is open, with the same login and the same consent as the Codex account tokens
 above. Each window shows whichever reading is fresher and is labelled *account* or
-*snapshot*. The header also names your plan and your Codex credits; credits are their own
-unit and are never converted to money. If Codex stopped serving requests because a
-workspace ran out of credits or hit a spend cap, a note says so in Codex's own words.
+*snapshot*. Once the account lists at least one window, the ones it doesn't list are no
+longer shown from older snapshots. For an account that lists none (a workspace on credits,
+for example) the snapshots stay in use, and after a restart they can be another login's. The
+header also names your plan and your Codex credits; credits are their own unit and are
+never converted to money. If Codex stopped serving requests because a workspace ran out of
+credits or hit a spend cap, a note says so in Codex's own words.
 
-These are your plan's Codex windows, not chatgpt.com chat limits (which aren't exposed
-anywhere). ChatGPT in the browser or the mobile app writes no local logs.
+Since December 2026, ChatGPT and Codex share **one allowance** on ChatGPT Pro and Business,
+and OpenAI is moving Plus over. On those plans the bars include what you use in ChatGPT, on
+any device; text chats on Instant don't count. ChatGPT in the browser or the mobile app
+writes no local logs, so it can move the bars but never shows up in your spend.
 
 ## Projection at reset
 

@@ -19,7 +19,9 @@
 #     window in the PRIMARY slot reaches /api/statusline and --summary, and
 #     the opt-in wham/usage call (account reading wins when fresher, null /
 #     429 / 401 keep the rollout, legacy consent and a redirected profiles
-#     endpoint make NO call, the token and account ids never leak).
+#     endpoint make NO call, the token and account ids never leak); a switch
+#     to another saved ChatGPT login (Codex 0.178.0) drops the old login's
+#     readings, waits and late answers, a token refresh does not.
 # Owns ports 5131 (mock chatgpt.com) + 5132-5139 (servers); fails fast if busy.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -583,6 +585,20 @@ http.createServer((q, s) => {
   if (p === '/usage-null') return json({ plan_type: 'plus', rate_limit: null, credits: null });
   if (p === '/usage-429') { s.writeHead(429, { 'Retry-After': '120' }); s.end('{}'); return; }
   if (p === '/usage-401') { s.writeHead(401); s.end('{}'); return; }
+  // F13: the answer follows the login. a = 5-hour + weekly; b = no 5-hour
+  // limit; c answers late.
+  if (p === '/profiles-who' || p === '/usage-who') {
+    const who = (/^Bearer fake-cx-token-([abc])\d*$/.exec(q.headers.authorization || '') || [])[1];
+    const N = { a: { five: 91, week: 71, life: 1111 }, b: { five: null, week: 12, life: 2222 }, c: { five: 33, week: 34, life: 3333 } }[who];
+    if (!N || q.headers['chatgpt-account-id'] !== 'acc-' + who) { s.writeHead(401); s.end('{}'); return; }
+    const now = Date.now();
+    const answer = p === '/profiles-who' ? { stats: { lifetime_tokens: N.life, daily_usage_buckets: [] } }
+      : { plan_type: who === 'b' ? 'pro' : 'plus', credits: null, rate_limit: {
+          primary_window: N.five == null ? null : { used_percent: N.five, limit_window_seconds: 18000, reset_at: ep(now + 3600e3) },
+          secondary_window: { used_percent: N.week, limit_window_seconds: 604800, reset_at: ep(now + 86400e3) } } };
+    setTimeout(() => json(answer), who === 'c' ? 1500 : 0);
+    return;
+  }
   s.writeHead(404); s.end();
 }).listen(+process.argv[2], '127.0.0.1');
 EOF
@@ -642,6 +658,55 @@ stop_srv
 B1=$(curl -s "http://127.0.0.1:$MOCKP/count" | node -e 'const h=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(String(Object.keys(h).filter(k=>k.startsWith("/usage")).reduce((a,k)=>a+h[k],0)))')
 ok "$([ "$B0" = "$B1" ] && echo 1)" "F10: the skipped and the legacy-consent runs made no wham/usage request ($B0 -> $B1)"
 ok "$([ "$(jv $WORK/legacy.json 's.codexMeters.source')" = rollout ] && echo 1)" "F10: legacy consent still shows the local rollout reading"
+
+# ---- F13: more than one saved ChatGPT login ------------------------------------------------
+# The active login sits at the top of auth.json, the others under other_sessions.
+# The local snapshot in $CXC (42% / 11%, 30 minutes old) is login a's.
+login() { # who [token suffix] [sign-in]: a refresh changes the token, a new sign-in also login_owner_id; the person stays
+  local id; id=$(printf '{"email":"%s@x.test","https://api.openai.com/auth":{"chatgpt_user_id":"user-%s"}}' "$1" "$1" | base64 | tr '+/' '-_' | tr -d '=\r\n')
+  printf '{"tokens":{"id_token":"e30.%s.c2ln","access_token":"fake-cx-token-%s","account_id":"acc-%s","login_owner_id":"owner-%s"},"session":{"last_used_at":"2026-12-21T00:00:00Z"},"other_sessions":[{"tokens":{"access_token":"fake-cx-token-other","account_id":"acc-other","login_owner_id":"owner-other"}}]}' \
+    "$id" "$1${2:-}" "$1" "$1${3:-}" > "$CXC/auth.json"
+}
+VIEW='JSON.stringify({m:((s.codexMeters||{}).buckets||[]).map(b=>b.label.replace("Codex · ","")+" "+b.pct).join(", "),life:((s.codexUsage||{}).stats||{}).lifetimeTokens||null,st:[(s.codexUsage||{}).status,((s.codexUsage||{}).limits||{}).status].join("/")})'
+look() { curl -s "http://127.0.0.1:5139/api/summary" > "$WORK/$1.json"; jv "$WORK/$1.json" "$VIEW"; }
+settle() { # name: ask until both calls have answered
+  for _ in $(seq 1 40); do case "$(look "$1")" in *'"st":"ok/ok"'*) break ;; esac; sleep 0.2; done; jv "$WORK/$1.json" "$VIEW"
+}
+HW=$WORK/home-who; mkdir -p "$HW"; echo '{"accountMeters": true, "codexAccountUsage": true}' > "$HW/config.json"
+login a
+start_who() { start_srv 5139 "$HW" "$CXC" PULSE_CODEX_USAGE_API="http://127.0.0.1:$MOCKP/profiles-who" PULSE_CODEX_LIMITS_API="http://127.0.0.1:$MOCKP/usage-who" PULSE_METERS_API="http://127.0.0.1:$MOCKP/claude-none"; }
+switches() { grep -c 'another ChatGPT login is in use' "$HW/srv.log"; }
+start_who
+WA=$(settle who-a)
+ok "$([ "$WA" = '{"m":"session (5h) 91, weekly 71","life":1111,"st":"ok/ok"}' ] && echo 1)" "F13: login a's own limits and token totals (got $WA)"
+AT=$(jv "$WORK/who-a.json" 's.codexUsage.lastGoodAt+"/"+s.codexUsage.limits.lastGoodAt')
+login a 2 # Codex refreshed the token: new token, same login
+WA2=$(look who-a2)
+ok "$([ "$WA2" = "$WA" ] && [ "$(jv "$WORK/who-a2.json" 's.codexUsage.lastGoodAt+"/"+s.codexUsage.limits.lastGoodAt')" = "$AT" ] && echo 1)" "F13: a token refresh is the same login: nothing dropped, nothing asked again (got $WA2)"
+login a 3 -again # signed in again to the same account
+WA3=$(look who-a3)
+ok "$([ "$WA3" = "$WA" ] && [ "$(jv "$WORK/who-a3.json" 's.codexUsage.lastGoodAt+"/"+s.codexUsage.limits.lastGoodAt')" = "$AT" ] && [ "$(switches)" = 0 ] && echo 1)" "F13: signing in again to the same account is no switch either (got $WA3, $(switches) switches)"
+login b; touch -d '3 days ago' "$CXC/auth.json" # a login file copied into place can keep its old date
+WB0=$(look who-b0)
+ok "$(echo "$WB0" | grep -q '^{"m":"","life":null,' && echo 1)" "F13: the first build after a switch shows nothing of login a's, local snapshot included (got $WB0)"
+WB=$(settle who-b)
+ok "$([ "$WB" = '{"m":"weekly 12","life":2222,"st":"ok/ok"}' ] && echo 1)" "F13: login b is asked at once; its plan has no 5-hour limit, and none is shown (got $WB)"
+login c; WC0=$(look who-c0) # asks as login c, whose answer takes 1.5 s...
+sleep 0.4; login b; WB1=$(look who-b1) # ...and back to b before it arrives
+sleep 1.6; WB2=$(look who-b2); WB3=$(settle who-b3)
+ok "$(echo "$WC0 $WB1 $WB2 $WB3" | grep -q '33\|34\|3333' || echo 1)" "F13: an answer for a login no longer in use is dropped (got $WB1, then $WB2)"
+ok "$([ "$WB3" = "$WB" ] && echo 1)" "F13: ...and login b is read again (got $WB3)"
+stop_srv
+cp "$HW/srv.log" "$HW/srv-switches.log" # the next start overwrites srv.log
+ok "$([ "$(switches)" = 3 ] && echo 1)" "F13: three switches logged (a to b to c to b), the refresh and the new sign-in not (got $(switches))"
+start_who # restarted as login b: no switch to be seen, and a's 5-hour snapshot is still in the local logs
+WB4=$(settle who-b4)
+ok "$([ "$WB4" = "$WB" ] && [ "$(switches)" = 0 ] && echo 1)" "F13: after a restart b's reading retires the older local windows it doesn't list (got $WB4)"
+login d # its calls are rejected
+look who-d0 >/dev/null; sleep 0.6; WD=$(look who-d1)
+ok "$([ "$WD" = '{"m":"","life":null,"st":"expired/expired"}' ] && echo 1)" "F13: a login whose calls fail doesn't show another login's numbers (got $WD)"
+stop_srv
+ok "$(grep -l 'fake-cx-token\|owner-[abcdo]\|acc-[abcdo]\|user-[abcd]\|@x\.test' "$HW/srv.log" "$HW/srv-switches.log" "$WORK"/who-*.json || echo 1)" "F13: tokens, login, person and account ids are never logged or in a payload"
 
 echo "---- exit $FAIL"
 exit $FAIL

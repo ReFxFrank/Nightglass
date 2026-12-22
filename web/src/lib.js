@@ -45,11 +45,11 @@ export function homePath(data, sub) {
 // style={{ background }}, SVG fill/stroke attributes and innerHTML alike.
 export const SERIES = ['var(--s1)', 'var(--s2)', 'var(--s3)', 'var(--s4)', 'var(--s5)', 'var(--s6)'];
 
-// Effort levels (minimal → max → Codex's "ultra"), the ordinal one-hue ramp
+// Effort levels (minimal → max → Codex's "ultra" and "persistent"), the ordinal one-hue ramp
 // (--ef1…--ef5), names, the 5-bar signal count and the sort rank live in the
 // React-free effort.js so a Node test can import them. Never colour-only:
 // pair the ramp with <Signal>/<EffortLabel> (ui.jsx) or text.
-export { EFFORT_LEVELS, EFFORT_RAMP, effortLabel, effortBars, effortRank } from './effort.js';
+export { ABOVE_MAX, EFFORT_LEVELS, EFFORT_RAMP, effortLabel, effortBars, effortRank } from './effort.js';
 
 // ---- display currency --------------------------------------------------------
 // Every cost in the payload is US dollars. payload.currency (server-computed:
@@ -126,6 +126,12 @@ export function money(v) {
   if (n < 0 && n > -tiny) return '−<' + CUR.prefix + least;
   const s = CUR.prefix + Math.abs(n).toLocaleString(LOCALE, { minimumFractionDigits: d, maximumFractionDigits: d });
   return n < 0 ? '−' + s : s;
+}
+// money() for a narrow spot: no decimals from 1,000 up ($1,420).
+export function moneyTight(v) {
+  const n = v == null ? NaN : Number(v) * CUR.rate;
+  if (!isFinite(n) || Math.abs(n) < 1000) return money(v);
+  return (n < 0 ? '−' : '') + CUR.prefix + Math.round(Math.abs(n)).toLocaleString(LOCALE);
 }
 // Compact money for chart axes and tight labels: $0 · $2.5 · $25 · $1.2k · $12k.
 // `v` is USD.

@@ -158,7 +158,7 @@ const A = (ms, id, out) => ({ type: "assistant", timestamp: new Date(ms).toISOSt
 fs.writeFileSync(process.argv[1] + "/projects/demo/s.jsonl", [A(now - 3600e3, 1, 20000), A(now - 1800e3, 2, 30000)].map(JSON.stringify).join("\n") + "\n");
 // The documented setups (status line + the effort hook under BOTH events),
 // all pointing at an exe that was deleted.
-const gone = "/nonexistent/Downloads/pulse-linux";
+const gone = (process.platform === "win32" ? "C:" : "") + "/nonexistent/Downloads/pulse-linux"; // Windows can only check a path with a drive
 const hook = [{ hooks: [{ type: "command", command: gone + " --mode-hook" }] }];
 fs.writeFileSync(process.argv[1] + "/settings.json", JSON.stringify({
   statusLine: { type: "command", command: gone + " --statusline" },
@@ -186,7 +186,7 @@ try {
   process.exit(0);
 }
 const BASE = "http://127.0.0.1:" + port + "/";
-const GONE = "/nonexistent/Downloads/pulse-linux";
+const GONE = (process.platform === "win32" ? "C:" : "") + "/nonexistent/Downloads/pulse-linux";
 async function open(width, patch) {
   const ctx = await browser.newContext({ viewport: { width, height: 900 } });
   const page = await ctx.newPage();
@@ -409,7 +409,7 @@ for (const w of [1440, 1024]) {
   await page.waitForSelector("#system", { timeout: 8000 }).catch(() => {});
   const r = await page.evaluate(() => ({
     root: (document.getElementById("root") || { childElementCount: 0 }).childElementCount,
-    cells: [...document.querySelectorAll(".mc .nm")].map((e) => e.textContent),
+    cells: [...document.querySelectorAll(".mr-nm")].map((e) => e.textContent),
   }));
   ok(r.root > 0 && errors.length === 0 && r.cells.includes("Proto") && r.cells.includes("Ctor") && r.cells.includes("5-hour session"),
      "meter rows keyed __proto__ / constructor render as plain cells, the page stays up (" + JSON.stringify({ cells: r.cells, errors }) + ")");
@@ -429,8 +429,8 @@ for (const w of [1440, 1024]) {
     j.alerts = [];
   };
   const { ctx, page } = await open(1280, patch);
-  const cells = await page.$$eval(".mc", (els) => els.map((e) => ({ nm: e.querySelector(".nm").textContent, stale: e.classList.contains("stale"), foot: e.querySelector(".mc-foot").textContent })));
-  const fh = cells.find((c) => c.nm === "5-hour session"), cxp = cells.find((c) => /Codex/.test(c.nm));
+  const cells = await page.$$eval(".mr", (els) => els.map((e) => ({ nm: e.querySelector(".mr-nm").textContent, label: e.querySelector(".mr-top").title, stale: e.classList.contains("stale"), foot: e.querySelector(".mr-foot").textContent })));
+  const fh = cells.find((c) => c.nm === "5-hour session"), cxp = cells.find((c) => /^Codex/.test(c.label));
   ok(fh && fh.stale && /waiting for the next check/.test(fh.foot) && !/run a/.test(fh.foot), "a stale Claude window: dimmed, \"waiting for the next check\" (" + JSON.stringify(fh) + ")");
   ok(cxp && cxp.stale && /run a Codex turn/.test(cxp.foot), "a stale Codex window still says to run a turn (" + JSON.stringify(cxp) + ")");
   await page.goto(BASE + "#mini", { waitUntil: "networkidle" });
@@ -438,6 +438,21 @@ for (const w of [1440, 1024]) {
   const mini = await page.$$eval(".mini-row", (els) => els.map((e) => e.textContent.replace(/\s+/g, " ").trim()));
   ok(mini.some((t) => /5-hour session/.test(t) && /stale · waiting for the next check/.test(t)) && mini.some((t) => /stale · run a turn/.test(t)),
      "#mini: the same per-provider stale copy (" + JSON.stringify(mini) + ")");
+  await ctx.close();
+}
+
+// Four-figure amounts in the 5-hour block fit their narrow column whole (no
+// cents from 1,000 up; the exact amount is in the title).
+for (const w of [1280, 1024, 390]) {
+  const now = Date.now();
+  const { ctx, page } = await open(w, (j) => {
+    j.currentBlock = Object.assign({}, j.currentBlock, { cost: 2890.51, start: now - 2.5 * 3600e3, end: now + 2.5 * 3600e3 });
+    j.burnRate = Object.assign({}, j.burnRate, { dollarsPerHour: 1269.88, windowCost: 1266.7 });
+  });
+  const figs = await page.$$eval(".lv-stats .fig", (els) => els.map((e) => ({ t: e.textContent, cut: e.scrollWidth > e.clientWidth })));
+  const exact = await page.$$(".lv-stats [title=\"$2,890.51\"]");
+  ok(figs.length === 3 && figs[0].t === "$2,891" && figs[1].t === "$1,270/h" && /^\$\d,\d{3}$/.test(figs[2].t) && figs.every((f) => !f.cut) && exact.length === 1,
+     w + "px: four-figure block amounts are shown whole (" + JSON.stringify(figs) + ")");
   await ctx.close();
 }
 

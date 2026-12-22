@@ -113,7 +113,7 @@ start() {
 # Hand-edit config.json the way a user would: cfgset FILE 'c.key = value; …'
 cfgset() { node -e 'const fs = require("fs"); const f = process.argv[1]; const c = JSON.parse(fs.readFileSync(f, "utf8"));
 (function () { eval(process.argv[2]); })(); fs.writeFileSync(f, JSON.stringify(c, null, 2) + "\n");' "$1" "$2"; }
-sha8() { node -e 'process.stdout.write(require("crypto").createHash("sha256").update(process.argv[1]).digest("hex").slice(0, 8))' "$1"; }
+sha8() { node -e 'process.stdout.write(require("crypto").createHash("sha256").update(process.argv[1]).digest("hex").slice(0, 8))' -- "$1"; }
 stop() { kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; SRV=""; sleep 0.5; }
 M=http://127.0.0.1:$PORT; P=http://127.0.0.1:$PPORT
 post() { curl -s -o "$TMP/$2.json" -w '%{http_code}' -X POST -H 'X-Pulse: 1' "$M$1"; }
@@ -154,7 +154,7 @@ ok "$(jv "$TMP/en.json" 's.pairing.urls[0].url === "http://127.0.0.1:'$PPORT'/#p
 # ---- C: the code never leaks
 ok "$(jv "$PH/config.json" 's.phoneAccess === true && s.phoneToken === "'"$CODE"'" ? 1 : 0')" "C: config.json holds phoneAccess + the code"
 curl -s "$M/api/summary" > "$TMP/c1.json"; curl -s "$M/api/export?format=json" > "$TMP/c2.json"
-ok "$(! grep -q "$CODE" "$TMP/c1.json" "$TMP/c2.json" && echo 1)" "C: the code is in neither /api/summary nor the JSON export"
+ok "$(! grep -qF -- "$CODE" "$TMP/c1.json" "$TMP/c2.json" && echo 1)" "C: the code is in neither /api/summary nor the JSON export"
 ok "$(jv "$TMP/c1.json" 's.phone.enabled && s.phone.addresses[0].url === "http://127.0.0.1:'$PPORT'/" ? 1 : 0')" "C: payload.phone lists the address without the code"
 
 # ---- D: unpaired
@@ -162,7 +162,7 @@ hdr=$(curl -s -D - -o "$TMP/d1.html" "$P/")
 ok "$(echo "$hdr" | head -1 | grep -q ' 401' && grep -q 'paired yet' "$TMP/d1.html" && echo 1)" "D: an unpaired GET / gets the pairing page (401)"
 ok "$(echo "$hdr" | grep -qi "content-security-policy: default-src 'none'; script-src 'sha256-" && echo 1)" "D: the pairing page has a strict hashed-script CSP"
 ok "$(echo "$hdr" | grep -qi 'x-frame-options: DENY' && echo 1)" "D: frames refused"
-ok "$(! grep -q "$CODE" "$TMP/d1.html" && ! grep -q 'claude-sonnet' "$TMP/d1.html" && echo 1)" "D: the pairing page carries no data"
+ok "$(! grep -qF -- "$CODE" "$TMP/d1.html" && ! grep -q 'claude-sonnet' "$TMP/d1.html" && echo 1)" "D: the pairing page carries no data"
 code=$(curl -s -o /dev/null -w '%{http_code}' "$P/api/summary")
 ok "$([ "$code" = 401 ] && echo 1)" "D: an unpaired /api/summary is 401 (got $code)"
 code=$(curl -s -o /dev/null -w '%{http_code}' "$P/index.html")
@@ -179,10 +179,10 @@ code=$(curl -s -D "$TMP/e.hdr" -o /dev/null -w '%{http_code}' -c "$TMP/jar" -X P
 ok "$([ "$code" = 204 ] && echo 1)" "E: the right code pairs (204, got $code)"
 WANT=$(node -e 'process.stdout.write(require(process.argv[1]).phoneCookieValue(process.argv[2]))' "$ROOT/server.js" "$CODE" 2>/dev/null | tail -c 43)
 ok "$(grep -i '^set-cookie:' "$TMP/e.hdr" | grep -q "burnglass_phone=$WANT; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000" && echo 1)" "E: cookie = HMAC(code), HttpOnly, SameSite=Lax"
-ok "$(! grep -q "$CODE" "$TMP/e.hdr" && echo 1)" "E: the cookie is not the code itself"
+ok "$(! grep -qF -- "$CODE" "$TMP/e.hdr" && echo 1)" "E: the cookie is not the code itself"
 code=$(curl -s -o "$TMP/e1.json" -w '%{http_code}' -b "$TMP/jar" "$P/api/summary")
 ok "$([ "$code" = 200 ] && jv "$TMP/e1.json" 's.access.mode === "phone" && s.access.readOnly === true && s.totals && s.totals.cost > 0 ? 1 : 0')" "E: a paired phone reads the dashboard, marked read-only"
-ok "$(! grep -q "$CODE" "$TMP/e1.json" && echo 1)" "E: ...without the code in it"
+ok "$(! grep -qF -- "$CODE" "$TMP/e1.json" && echo 1)" "E: ...without the code in it"
 # Nightglass: the rename notice is for the PC's own dashboard only; the pair page / POST accepts X-Nightglass.
 curl -s "$M/api/summary" > "$TMP/e1-pc.json"
 ok "$(jv "$TMP/e1-pc.json" 's.rename && s.rename.from === "Burnglass" ? 1 : 0')" "E: the PC summary carries the rename notice (the home already held config.json)"
@@ -226,9 +226,9 @@ EID=$(jv "$TMP/ed.json" 's.pairing.edit && s.pairing.edit.id')
 ok "$([ "$code" = 200 ] && echo "$GRANT" | grep -Eq '^[A-Za-z0-9_-]{43}$' && [ "$GRANT" != "$CODE2" ] && echo 1)" "E2: pairing?edit=1 makes a separate one-time edit code (got $code)"
 ok "$(jv "$TMP/ed.json" 's.pairing.urls[0].url === "http://127.0.0.1:'$PPORT'/pair#pair='"$CODE2"'&edit='"$GRANT"'" ? 1 : 0')" "E2: the edit QR opens /pair with both codes in the fragment"
 ok "$(jv "$TMP/ed.json" 's.phone.editPending && s.phone.editPending.id === "'"$EID"'" && s.phone.editPending.expiresAt > Date.now() ? 1 : 0')" "E2: payload.phone.editPending names it, with an expiry"
-ok "$(jv "$PH/config.json" 'Array.isArray(s.phoneEditors) && s.phoneEditors.length === 1 && /^[0-9a-f]{64}$/.test(s.phoneEditors[0].h)' | grep -q true && ! grep -q "$GRANT" "$PH/config.json" && echo 1)" "E2: config.json keeps only a hash of the edit code"
+ok "$(jv "$PH/config.json" 'Array.isArray(s.phoneEditors) && s.phoneEditors.length === 1 && /^[0-9a-f]{64}$/.test(s.phoneEditors[0].h)' | grep -q true && ! grep -qF -- "$GRANT" "$PH/config.json" && echo 1)" "E2: config.json keeps only a hash of the edit code"
 curl -s "$M/api/summary" > "$TMP/e2s.json"
-ok "$(! grep -q "$GRANT" "$TMP/e2s.json" && echo 1)" "E2: the edit code is not in /api/summary"
+ok "$(! grep -qF -- "$GRANT" "$TMP/e2s.json" && echo 1)" "E2: the edit code is not in /api/summary"
 code=$(curl -s -o "$TMP/e2p.html" -w '%{http_code}' -b "$TMP/jar2" "$P/pair")
 ok "$([ "$code" = 401 ] && grep -q 'edit=' "$TMP/e2p.html" && echo 1)" "E2: GET /pair serves the pairing page even to a paired phone (got $code)"
 code=$(pairx "$CODE2" "$GRANT" "$TMP/jar3" "$TMP/e2.hdr")
@@ -260,7 +260,7 @@ ok "$([ "$(post '/api/phone/editors/revoke?id=zzzz' rv2)" = 400 ] && echo 1)" "E
 post '/api/phone/pairing?edit=1' ed2 >/dev/null
 pairx "$CODE2" "$(jv "$TMP/ed2.json" 's.pairing.edit.secret')" "$TMP/jar5" "$TMP/e2e.hdr" >/dev/null
 ok "$(jv "$PH/config.json" 's.phoneEditors.length === 1 && !!s.phoneEditors[0].claimedAt' | grep -q true && echo 1)" "E2: a second edit phone (kept for part I)"
-ok "$(! grep -q "$GRANT" "$TMP/srv.log" && echo 1)" "E2: the edit code never reached the log"
+ok "$(! grep -qF -- "$GRANT" "$TMP/srv.log" && echo 1)" "E2: the edit code never reached the log"
 
 # ---- G: a busy port
 stop
@@ -325,7 +325,7 @@ code=$(post /api/phone/pairing pr2)
 ok "$([ "$code" = 409 ] && echo 1)" "I: no pairing info while off (got $code)"
 
 # ---- C (log): the code never reached the log
-ok "$(! grep -q "$CODE" "$TMP/srv.log" && ! grep -q "$CODE2" "$TMP/srv.log" && echo 1)" "C: neither code ever appeared in the server log"
+ok "$(! grep -qF -- "$CODE" "$TMP/srv.log" && ! grep -qF -- "$CODE2" "$TMP/srv.log" && echo 1)" "C: neither code ever appeared in the server log"
 ok "$(grep -q 'phone access: a device paired' "$TMP/srv.log" && echo 1)" "C: pairing is logged (without the code)"
 
 # ---- K: a request target url.parse throws on must not stop the MAIN server
@@ -346,7 +346,7 @@ CODE3=$(jv "$TMP/en3.json" 's.pairing && s.pairing.code'); ID3=$(sha8 "$CODE3")
 ok "$(jv "$TMP/en3.json" 's.pairing.codeId === "'"$ID3"'" && s.phone.codeId === "'"$ID3"'" ? 1 : 0')" "L: enable answers codeId = first 8 hex of sha256(code), in pairing and phone"
 curl -s "$M/api/summary" > "$TMP/l1.json"
 ok "$(jv "$TMP/l1.json" 's.phone.codeId === "'"$ID3"'" ? 1 : 0')" "L: payload.phone.codeId is the same"
-ok "$(! grep -q "$CODE3" "$TMP/l1.json" && echo 1)" "L: ...and the payload still has no code"
+ok "$(! grep -qF -- "$CODE3" "$TMP/l1.json" && echo 1)" "L: ...and the payload still has no code"
 ok "$([ "$(pair "$CODE3" "$TMP/jar3")" = 204 ] && echo 1)" "M: a phone pairs"
 curl -s -o /dev/null -b "$TMP/jar3" "$P/api/health"
 curl -s "$M/api/summary" > "$TMP/m1.json"
@@ -612,7 +612,7 @@ case "$S2" in
 esac
 
 # ---- C (log), again: none of the later codes reached the log either
-ok "$(! grep -q "$CODE3" "$TMP/srv.log" && ! grep -q "$CODE4" "$TMP/srv.log" && ! grep -q "$CODE4OLD" "$TMP/srv.log" && ! grep -q "$CODE5" "$TMP/srv.log" && ! grep -q "${CODEQ:-none}" "$TMP/srv.log" && echo 1)" "C: no later code appeared in the server log"
+ok "$(! grep -qF -- "$CODE3" "$TMP/srv.log" && ! grep -qF -- "$CODE4" "$TMP/srv.log" && ! grep -qF -- "$CODE4OLD" "$TMP/srv.log" && ! grep -qF -- "$CODE5" "$TMP/srv.log" && ! grep -qF -- "${CODEQ:-none}" "$TMP/srv.log" && echo 1)" "C: no later code appeared in the server log"
 
 # ---- T: phonePortFor (unit)
 T=$(env PULSE_HOME="$PH" node -e '

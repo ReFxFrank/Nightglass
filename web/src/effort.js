@@ -12,7 +12,13 @@
 // aliases). It is a recorded LEVEL, unlike Claude Code's ultracode, which is a
 // separate flag drawn hatched with a spark — so it keeps its own name and
 // never reads as "Ultracode".
-export const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+// "persistent" is Codex's Persistent mode (/persistent, or a /goal; released
+// in 0.178.0 for GPT-6.3 Astra: "Keep working on long-running tasks"). Codex
+// lists it after ultra in the same picker and records it as the turn's effort,
+// so it ranks last here too.
+export const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+// The levels above max: emphasised like ultracode, but without its spark.
+export const ABOVE_MAX = new Set(['ultra', 'persistent']);
 export const EFFORT_RAMP = {
   minimal: 'var(--ef1)',
   low: 'var(--ef1)',
@@ -21,12 +27,13 @@ export const EFFORT_RAMP = {
   xhigh: 'var(--ef4)',
   max: 'var(--ef5)',
   ultra: 'var(--ef5)', // the ramp tops out at max; the label tells them apart
+  persistent: 'var(--ef5)',
   ultracode: 'var(--ef5)', // draw hatched (class "hatch") so it differs from max
   default: 'var(--ef-def)', // no level recorded
 };
 const EFFORT_NAMES = {
   minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high',
-  max: 'Max', ultra: 'Ultra', ultracode: 'Ultracode', default: 'Default',
+  max: 'Max', ultra: 'Ultra', persistent: 'Persistent', ultracode: 'Ultracode', default: 'Default',
 };
 // "xhigh" → "Extra high"; unknown levels are capitalised.
 export function effortLabel(level) {
@@ -40,7 +47,7 @@ export function effortBars(level) {
     case 'medium': return 2;
     case 'high': return 3;
     case 'xhigh': return 4;
-    case 'max': case 'ultra': case 'ultracode': return 5;
+    case 'max': case 'ultra': case 'persistent': case 'ultracode': return 5;
     default: return 0;
   }
 }

@@ -304,6 +304,9 @@ if (om) fs.writeFileSync(path.join(process.argv[3], 'ExtractedMotion.cs'), head 
 // The popover's click-away rules (PopoverForm's Deactivate + WatchFocus); optional like the above.
 const pd = cut('PopoverDismiss', true);
 if (pd) fs.writeFileSync(path.join(process.argv[3], 'ExtractedDismiss.cs'), head + pd + '\n');
+// What the strip keeps on screen when a refresh brings no bars; optional like the above.
+const um = cut('UsageMerge', true);
+if (um) fs.writeFileSync(path.join(process.argv[3], 'ExtractedMerge.cs'), head + um + '\n');
 JS
 then
   fail "could not extract (and contain) AppPaths/WebAssets from $STRIP_DIR/Program.cs - the harness is not built or run"
@@ -506,6 +509,30 @@ static class UiHarness
                 }
             return 0;
         }
+        // `refreshes <dir> <file>+<file>...` plays each case's summaries through the strip the way
+        // AppHost.RefreshAll does (ToUi, then UsageMerge with what is on screen) and prints the bars
+        // on screen at the end. A *.ui.json file is not a summary but the payload the strip starts
+        // with (strip-ui.json). By reflection, so a tree without UsageMerge still compiles.
+        if (args.Length >= 3 && args[0] == "refreshes")
+        {
+            var merge = Type.GetType("NightglassStrip.UsageMerge")?.GetMethod("Merge");
+            if (merge == null) { Console.WriteLine("NO-MERGE"); return 0; }
+            foreach (var c in args.Skip(2))
+            {
+                string shown = "[]";
+                foreach (var f in c.Split('+'))
+                {
+                    string text = File.ReadAllText(Path.Combine(args[1], f));
+                    shown = f.EndsWith(".ui.json") ? text : (string)merge.Invoke(null, new object[] { shown, SummaryTransform.ToUi(text) })!;
+                }
+                using var sdoc = JsonDocument.Parse(shown);
+                Console.WriteLine(c + ": " + string.Join(" ", sdoc.RootElement.GetProperty("providers").EnumerateArray().Select(p =>
+                    p.GetProperty("providerId").GetString() + "=" + string.Join(",", p.GetProperty("lines").EnumerateArray()
+                        .Where(l => l.GetProperty("type").GetString() == "progress")
+                        .Select(l => l.GetProperty("label").GetString() + ":" + l.GetProperty("used").GetDouble().ToString(inv))))));
+            }
+            return 0;
+        }
         // `dismiss <case>...`: DismissHarness (compiled only when Program.cs has PopoverDismiss).
         if (args.Length >= 2 && args[0] == "dismiss")
         {
@@ -513,7 +540,7 @@ static class UiHarness
             if (dh == null) { Console.WriteLine("NO-DISMISS"); return 0; }
             return (int)dh.GetMethod("Run")!.Invoke(null, new object[] { args })!;
         }
-        Console.WriteLine("usage: transform <file> | tones <json> <pct>... | used <used> <limit> | linetone <json> <line>... | money <json> <n>... | stripprice <file> | ease <t>... | dismiss <case>...");
+        Console.WriteLine("usage: transform <file> | tones <json> <pct>... | used <used> <limit> | linetone <json> <line>... | money <json> <n>... | stripprice <file> | ease <t>... | refreshes <dir> <file>+<file>... | dismiss <case>...");
         return 2;
     }
 }
@@ -586,13 +613,16 @@ fi
 # DOTNET_CLI_HOME does) go inside the fixture too, and no MSBuild node or
 # compiler server outlives the suite. (The harness references no package, so the
 # NuGet package folder is never written.) Elsewhere the build runs as before.
+# A fresh DOTNET_CLI_HOME makes every build a "first run", on which the SDK adds
+# <that home>\.dotnet\tools to the USER's PATH in the registry (and may create a
+# development certificate): both are switched off, on every OS.
 BENV=() BFLAGS=()
 if [ "$WIN" = 1 ]; then
   mkdir -p "$T/build.tmp" "$T/dotnet-home"
   BENV=("TMP=$(native "$T/build.tmp")" "TEMP=$(native "$T/build.tmp")" "DOTNET_CLI_HOME=$(native "$T/dotnet-home")")
   BFLAGS=(-nodeReuse:false -p:UseSharedCompilation=false)
 fi
-if ! env DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 ${BENV[@]+"${BENV[@]}"} \
+if ! env DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=0 DOTNET_GENERATE_ASPNET_CERTIFICATE=0 ${BENV[@]+"${BENV[@]}"} \
     "$DOTNET" build "$H/harness.csproj" -c Release -o "$H/out" ${BFLAGS[@]+"${BFLAGS[@]}"} > "$H/build.log" 2>&1; then
   grep -E "error" "$H/build.log" | sed 's|^.*/harness/||' | sort -u | head -20
   fail "strip harness does not compile (see errors above)"
@@ -1231,6 +1261,57 @@ await browser.close();
 process.exit(bad ? 1 : 0);
 JS
   fi
+fi
+
+# ---------------------------------------------------------------------------
+echo "--- strip bars across refreshes (UsageMerge from $STRIP_DIR/Program.cs)"
+if [ ! -f "$H/ExtractedUi.cs" ]; then
+  fail "bars across refreshes unchecked (no UI harness: MeterScale + SummaryTransform missing)"
+elif [ ! -f "$H/ExtractedMerge.cs" ]; then
+  fail "no UsageMerge in $STRIP_DIR/Program.cs (bars across refreshes unchecked)"
+else
+  mkdir -p "$T/merge"
+  # Claude account a / b, "out" = signed out, "off" = accounts not tracked; *-none = a refresh
+  # whose meters have no reading (rate-limited, a new login's first check) and no Codex reading.
+  node - "$T/merge" <<'JS'
+const fs = require('fs'), path = require('path'), dir = process.argv[2], far = 4102444800000;
+const claude = (five, week, at) => ({ meters: { enabled: true, status: 'ok', buckets: [
+  { key: 'five_hour', label: 'Claude · 5-hour session', pct: five, resetsAt: at || far },
+  { key: 'seven_day', label: 'Claude · weekly (all models)', pct: week, resetsAt: far }] } });
+const codex = (week) => ({ codexMeters: { buckets: [{ key: 'codex_primary', label: 'Codex · weekly', pct: week, resetsAt: far }] } });
+const none = { meters: { enabled: true, status: 'rate-limited', buckets: [] }, codexMeters: null };
+const base = { periods: [{ key: 'last30', bySource: { cli: { cost: 5, tokens: 10 }, codex: { cost: 2, tokens: 10 } }, daily: [] }] };
+const on = (key) => ({ accounts: { enabled: true, current: key } }), off = { accounts: { enabled: false, current: null, list: [] } };
+const A = 'aaaaaaaaaaaaaaaa', B = 'bbbbbbbbbbbbbbbb';
+const files = {
+  'a.json': [claude(91, 71), codex(64), on(A)], 'a-none.json': [none, on(A)], 'a-rolled.json': [claude(91, 71, 1000), codex(64), on(A)],
+  'b.json': [claude(12, 8), codex(5), on(B)], 'b-none.json': [none, on(B)], 'out-none.json': [none, on(null)],
+  'off.json': [claude(91, 71), codex(64), off], 'off-none.json': [none, off], 'old-server.json': [claude(91, 71), codex(64)], 'old-server-none.json': [none],
+};
+for (const [n, parts] of Object.entries(files)) fs.writeFileSync(path.join(dir, n), JSON.stringify(Object.assign({}, base, ...parts)));
+// What a 3.0.7 strip saved: no claudeLogin.
+const line = (label, used) => ({ label, type: 'progress', used, limit: 100, format: { kind: 'percent' }, resetsAt: '2100-01-01T00:00:00Z' });
+fs.writeFileSync(path.join(dir, 'saved.ui.json'), JSON.stringify({ providers: [
+  { providerId: 'claude', displayName: 'Claude', lines: [line('Session', 91), line('Weekly', 71)] },
+  { providerId: 'codex', displayName: 'Codex', lines: [line('Weekly', 64)] }], errors: [] }));
+JS
+  CASES=(
+    "the same login, a refresh without a reading: the Claude bars stay|a.json+a-none.json+a-none.json|claude=Session:91,Weekly:71 codex="
+    "a rolled-over window is not kept|a-rolled.json+a-none.json|claude=Weekly:71 codex="
+    "another Claude login without a reading yet: no old bars|a.json+b-none.json|claude= codex="
+    "...also not after more refreshes, and its own bars once they arrive|a.json+b-none.json+b-none.json+b.json|claude=Session:12,Weekly:8 codex=Weekly:5"
+    "signed out, then another login: no old bars|a.json+out-none.json+b-none.json|claude= codex="
+    "accounts not tracked: the bars stay, as before|off.json+off-none.json|claude=Session:91,Weekly:71 codex="
+    "a server without accounts: the bars stay, as before|old-server.json+old-server-none.json|claude=Session:91,Weekly:71 codex="
+    "a payload an older strip saved: its Claude bars stay|saved.ui.json+a-none.json|claude=Session:91,Weekly:71 codex="
+  )
+  specs=(); for c in "${CASES[@]}"; do c=${c#*|}; specs+=("${c%%|*}"); done
+  out=$(ui refreshes "$(native "$T/merge")" "${specs[@]}" 2>&1)
+  for c in "${CASES[@]}"; do
+    name=${c%%|*}; rest=${c#*|}; spec=${rest%%|*}; want=${rest#*|}
+    got=$(printf '%s\n' "$out" | awk -v k="$spec: " 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }')
+    [ "$got" = "$want" ] && pass "strip: $name" || fail "strip: $name: expected [$want], got [${got:-$(printf '%s' "$out" | head -1)}]"
+  done
 fi
 
 # ---------------------------------------------------------------------------

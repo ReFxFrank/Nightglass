@@ -36,13 +36,15 @@ fs.writeFileSync(dir + "/sessions/2026/07/15/rollout-limit.jsonl",
   lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
 ' "$CX"
 
-node "$ROOT/test/mocks/mock-meters.js" >/dev/null 2>&1 &
+MOCKP=${METERS_MOCK_PORT:-4870} # shared by meters + statusline; set it when 4870 is taken
+if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$MOCKP/"; then echo "FAIL  port $MOCKP is busy (METERS_MOCK_PORT picks another)"; exit 1; fi
+node "$ROOT/test/mocks/mock-meters.js" $MOCKP >/dev/null 2>&1 &
 MOCK=$!
 sleep 0.4
 
 PORT=4881
 PULSE_HOME=$PH CLAUDE_DIR=$CL CODEX_DIR=$CX \
-PULSE_METERS_API=http://127.0.0.1:4870/usage-ok PULSE_METERS_CACHE_MS=500 \
+PULSE_METERS_API=http://127.0.0.1:$MOCKP/usage-ok PULSE_METERS_CACHE_MS=500 \
 node "$ROOT/server.js" --port $PORT --no-update-check >"$TMP/srv.log" 2>&1 &
 SRV=$!
 sleep 2.5

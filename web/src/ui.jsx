@@ -14,7 +14,7 @@
 import { Children, cloneElement, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon } from './icons.jsx';
-import { BRAND, effortBars, effortLabel, meterTone, num, postJson } from './lib.js';
+import { ABOVE_MAX, BRAND, effortBars, effortLabel, meterTone, num, postJson } from './lib.js';
 
 // className joiner: cx('a', cond && 'b') → "a b"
 export function cx(...parts) {
@@ -296,12 +296,13 @@ export function Signal({ level }) {
   );
 }
 // Effort level as signal + text ("▮▮▯▯▯ Medium"); ultracode adds a spark.
-// Codex's "ultra" is a real LEVEL above max — five bars and the same emphasis,
-// but its own name and no spark: it is NOT Claude Code's ultracode flag.
+// Codex's "ultra" and "persistent" are real LEVELS above max — five bars and the
+// same emphasis, but their own names and no spark: neither is Claude Code's
+// ultracode flag.
 export function EffortLabel({ level, className }) {
   const lv = level || 'default';
   const ultracode = lv === 'ultracode';
-  const top = ultracode || lv === 'ultra';
+  const top = ultracode || ABOVE_MAX.has(lv);
   return (
     <span className={cx('efflab', top && 'ultra', className)}>
       <Signal level={lv} />

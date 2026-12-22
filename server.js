@@ -67,10 +67,11 @@ const os = require('os');
 const url = require('url');
 const crypto = require('crypto');
 const zlib = require('zlib'); // zstdDecompressSync (Node >= 22.15 / 23.8) for compressed Codex rollouts
+const { StringDecoder } = require('string_decoder'); // readLines: a character split across two chunks
 
 // Version — keep in sync with package.json (build/make-exe.mjs enforces this).
 // The constant keeps its v1 NAME: make-exe's drift check greps for it.
-const PULSE_VERSION = '3.0.7';
+const PULSE_VERSION = '3.0.8';
 // Product name (Burnglass in 2.0–2.7, Pulse up to v1.34). Must equal web/src
 // lib.js BRAND; sent as payload.brand and /api/health brand. BRAND_SLUG is the
 // lowercase file / exe / User-Agent form. The data folder keeps its Burnglass
@@ -808,8 +809,9 @@ const PRICING = {
   // fastInput/fastOutput = the fast-mode premium (Claude Code's `/fast`, API
   // `speed: "fast"`), applied per-entry when the transcript records
   // usage.speed === 'fast'. Fast mode is offered on Fable/Mythos 5.2
-  // ($16/$80), Opus 5.5 ($8/$40) and Opus 5 ($10/$50, research preview, beta
-  // header). Opus 4.8's fast mode ($10/$50) ran 2026-05-28 -> 2026-11-30 and
+  // ($16/$80), Opus 5.5 ($8/$40), Opus 5 ($10/$50, research preview, beta
+  // header) and, on Google Cloud only, Opus 5.6 ($8/$40; see its row).
+  // Opus 4.8's fast mode ($10/$50) ran 2026-05-28 -> 2026-11-30 and
   // was REMOVED (a 4.8 `speed: "fast"` request now errors), so no newer 4.8
   // fast entry can exist; the row stays so the earlier ones keep their
   // premium — never time-bound it. Opus 4.7's fast mode (from 2026-05-12) was
@@ -822,7 +824,7 @@ const PRICING = {
   // pricing cache tokens off price.input (per the docs).
   // cacheReadMult = per-row cache-READ multiplier when a model departs from the
   // standard 0.10×: Fable/Mythos 5.1 + 5.2 bill cache reads at 0.025× ($0.25/M
-  // and $0.20/M), Opus 5.5 and Sonnet 5.5 at 0.05× ($0.20/M and $0.10/M); the
+  // and $0.20/M), Opus and Sonnet 5.5 / 5.6 at 0.05× ($0.20/M and $0.10/M); the
   // Z.ai GLM and Kimi rows carry their provider's published cached-input ratio.
   // cacheWriteMult = a row-level write multiplier for BOTH TTLs (DeepSeek, GLM:
   // 1 = plain input), or a [5m, 1h] pair (Kimi K3: 1× / 2×).
@@ -845,8 +847,18 @@ const PRICING = {
   'claude-fable-5':    { input: 10, output: 50 },
   'claude-mythos-5':   { input: 10, output: 50 },
   'claude-mythos-preview': { input: 25, output: 125 },
-  // Opus 5.5 (2026-09-22; Claude Code's default Opus since 2.1.280). Cheaper
-  // than Opus 5 at $4/$20, 0.05× cache reads, fast mode $8/$40. Verified
+  // Opus 5.6 (2026-12-21; Claude Code's default on most plans and providers
+  // since 2.1.354): Opus 5.5's prices — $4/$20, 0.05× cache reads, writes $5 /
+  // $8. It has fast mode on Google Cloud only: $8/$40 on Claude Models on Google
+  // Cloud (Anthropic managed); on Google's own Agent Platform (Vertex) Google
+  // sets the price, and an entry doesn't say which it ran on, so $8/$40 applies
+  // to both. On the Claude API, Bedrock and Foundry it has none, and Claude Code
+  // runs it at standard speed even with /fast on — the entry's own usage.speed
+  // says which it was. No Foundry "-fast" id either. Verified 2026-12-21
+  // against platform.claude.com pricing + fast-mode pages.
+  'claude-opus-5-6':   { input: 4,  output: 20, cacheReadMult: 0.05, fastInput: 8, fastOutput: 40 },
+  // Opus 5.5 (2026-09-22; Claude Code's default Opus from 2.1.280 to 2.1.353).
+  // Cheaper than Opus 5 at $4/$20, 0.05× cache reads, fast mode $8/$40. Verified
   // 2026-09-24 against platform.claude.com pricing + fast-mode pages.
   'claude-opus-5-5':   { input: 4,  output: 20, cacheReadMult: 0.05, fastInput: 8, fastOutput: 40 },
   'claude-opus-5':     { input: 5,  output: 25, fastInput: 10, fastOutput: 50 },
@@ -858,7 +870,12 @@ const PRICING = {
   // 2026-08-10 Anthropic made that the permanent list price (the scheduled
   // $3/$15 step-up never happened), so the row is plain. priceFor still
   // honours intro* fields for any future time-limited launch price.
-  // Sonnet 5.5 (2026-09-28; Claude Code's default Sonnet since 2.1.284): the
+  // Sonnet 5.6 (2026-12-21): Sonnet 5.5's current prices from its first day —
+  // $2/$10, writes $2.50 / $4, 0.05× cache reads ($0.10/M) — so no dated step.
+  // No fast mode. Verified 2026-12-21 against platform.claude.com pricing.
+  'claude-sonnet-5-6': { input: 2,  output: 10, cacheReadMult: 0.05 },
+  // Sonnet 5.5 (2026-09-28; Claude Code's default Sonnet from 2.1.284 to
+  // 2.1.353, then Sonnet 5.6): the
   // same prices as Sonnet 5 ($2/$10, writes $2.50 / $4), no fast mode, no
   // intro price. Cache reads launched at the standard 0.1× ($0.20/M); on
   // 2026-10-07 Anthropic halved them to 0.05× ($0.10/M), not retroactively —
@@ -1119,7 +1136,7 @@ function priceFor(model, ts, speed, listPrice, promptTokens) {
     if (best) { p = PRICING[best]; rowKey = best; }
     // A claude-* id whose remainder is not a date stamp (or "-latest") is a
     // model Pulse has NO row for — typically a point release (a future
-    // claude-sonnet-5-6 would land on claude-sonnet-5). Keep the parent's rate as the closest
+    // claude-sonnet-5-7 would land on claude-sonnet-5). Keep the parent's rate as the closest
     // estimate, but say so: claude-opus-5-5 sat silently on Opus 5's $5/$25
     // (vs its real $4/$20) until this was made visible. The same for glm-* and
     // kimi-*: glm-5.3 / glm-5.4 sat silently on glm-5's $1/$3.20 and
@@ -1324,9 +1341,9 @@ function standardCostForEntry(e) {
 //   ultrafast entry on a row without one prices standard, like fast without
 //   fastMult (GPT-6.3 Astra, 6.1 Terra, 6 Sol/Luna/Cyber have no Ultrafast).
 //   cacheWriteMult — rows with a PUBLISHED cache-write price (1.25× input for
-//   the 30-minute write: GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6.1 Sol/Terra,
-//   GPT-6 Astra/Sol/Luna/Cyber, the 5.6 family, 5.6-cyber, the GPT-6.2
-//   Law/Healthcare configs, GPT-6 Rosalind). Without it, cache-write tokens
+//   the 30-minute write: GPT-6.3 Astra, GPT-6.2 Astra/Sol/Cyber, GPT-6.1
+//   Sol/Terra, GPT-6 Astra/Sol/Luna/Cyber, the 5.6 family, 5.6-cyber, the
+//   GPT-6.3 / 6.2 Law and most Healthcare configs, GPT-6 Rosalind). Without it, cache-write tokens
 //   bill as plain input (older models have no surcharge). OpenAI also sells a
 //   12-hour cache write at 2.5× input (2026-10-20); a rollout doesn't say which
 //   retention a write used, so every write bills at the 30-minute rate.
@@ -1335,12 +1352,13 @@ function standardCostForEntry(e) {
 //   change OpenAI dates in Pacific time (the GPT-6.2 Ultrafast promo end).
 //   tod: 'deepseek' — half price off-peak (timeOfDayPrice).
 // Verified 2026-09-06, rows added/extended 2026-09-24 and 2026-09-29, and
-// re-verified 2026-12-11 against the developers.openai.com pricing page
-// (Standard / Fast / Ultrafast / Specialized tables), the model pages, the API
-// changelog and the deprecations page. Not modelled: Batch, Flex, the
+// re-verified 2026-12-21 (every row, by script) against the
+// developers.openai.com pricing page (Standard / Fast / Ultrafast /
+// Specialized tables), the model pages, the API changelog and the
+// deprecations page. Not modelled: Batch, Flex, the
 // regional-processing uplift, the 12-hour cache write, the Responses-API
 // background completion windows (beta 2026-11-17: 2 h = −30%, 8 h = −40% on
-// GPT-6.2 Astra/Sol, GPT-6.1 Terra, GPT-6 Luna), and Codex's rule that GPT-6.1
+// GPT-6.3 Astra, GPT-6.2 Astra/Sol, GPT-6.1 Terra, GPT-6 Luna), and Codex's rule that GPT-6.1
 // Sol usage drawn from a SUBSCRIPTION has no long-context surcharge —
 // Nightglass prices every row at API list, so a >272K 6.1 Sol turn still
 // shows 2×/1.5×.
@@ -1391,8 +1409,10 @@ const DSO_V4_FLASH = { ...DSO_FLASH, history: [
 const PRICING_OPENAI = {
   // GPT-6.3 Astra (API changelog 2026-12-11). GPT-6.2 Astra's Standard rates:
   // cached 5%, 30-minute write $10 (1.25×), >272K tier $16/$60, Fast 2×. Its
-  // model page says it does NOT support Ultrafast, so no ultrafastMult. On
-  // Codex's main-branch catalog (top priority) but in no release yet (0.177.1).
+  // model page says it does NOT support Ultrafast, so no ultrafastMult. In
+  // Codex's bundled catalog since 0.177.3; since 0.178.0 (2026-12-15) new chats
+  // default to it on eligible accounts with no model configured. No default
+  // service tier, so new sessions run Standard.
   'gpt-6.3-astra':      { input: 8,    output: 40,  cachedInput: 0.4, longContext: true, fastMult: 2, cacheWriteMult: 1.25 },
   // GPT-6.2 Astra + Sol (2026-11-17). Sol is Codex's default catalog selection
   // since CLI 0.171.0 (2026-11-20); both catalog entries have no default
@@ -1438,6 +1458,11 @@ const PRICING_OPENAI = {
   'gpt-5.6-luna':       { input: 0.2,  output: 1.2, cachedInput: 0.02, longContext: true, fastMult: 2, cacheWriteMult: 1.25,
                           history: [{ until: '2026-07-29', input: 1, output: 6, cachedInput: 0.1 }] },
   // Specialized models (pricing page "Specialized models" table).
+  // GPT-6.2 Cyber (2026-12-21; Daybreak Red plus its own approval; Responses
+  // API only). Twice GPT-6 Cyber's rates with cached input at 5% ($2, not
+  // $4), a 30-minute write at $50 (1.25×) and a >272K tier ($80/$300, cached
+  // $4). No Fast and no Ultrafast.
+  'gpt-6.2-cyber':      { input: 40,   output: 200, cachedInput: 2, longContext: true, cacheWriteMult: 1.25 },
   // GPT-6 Cyber (2026-11-05; Daybreak Red with per-model approval; API +
   // Codex). 1.05M window / 922K max input, so it HAS the >272K tier ($40/$150,
   // cached $4); 30-minute write $25 (1.25×). Fast and Ultrafast are not
@@ -1457,7 +1482,9 @@ const PRICING_OPENAI = {
   // 2026-10-30, trusted access). PROMOTIONAL prices "available at least
   // through December 31, 2026" with no list price published, so they stay at
   // these rates until OpenAI publishes one — re-check 2027-01-01 and add a
-  // dated step if they rise. Healthcare (Responses API, 2026-11-24) has a Fast
+  // dated step if they rise. One exception: GPT-6.3 Astra for Law (listed by
+  // 2026-12-21, no launch date published) has its promo "through March 31,
+  // 2027" — re-check 2027-04-01. Healthcare (Responses API, 2026-11-24) has a Fast
   // table at 2×; Law ("Standard mode only") and Rosalind have none. Only the
   // GPT-6.2 / GPT-6.3 Astra / GPT-6.1 Terra / GPT-6 Luna configs and Rosalind
   // publish a cache-write price (30 min = 1.25×); the GPT-6 Astra and GPT-6.1
@@ -1466,6 +1493,7 @@ const PRICING_OPENAI = {
   // models' rates, in the same promo group. None has Ultrafast. FedRAMP
   // (+10% on Rosalind) is not modelled, like the regional uplift. Deliberately NOT sharing the base
   // rows' objects: those carry Ultrafast / write multipliers these lack.
+  'gpt-6.3-astra-law':        { input: 8,  output: 40, cachedInput: 0.4, longContext: true, cacheWriteMult: 1.25 },
   'gpt-6.2-astra-law':        { input: 8,  output: 40, cachedInput: 0.4, longContext: true, cacheWriteMult: 1.25 },
   'gpt-6.2-astra-healthcare': { input: 8,  output: 40, cachedInput: 0.4, longContext: true, fastMult: 2, cacheWriteMult: 1.25 },
   'gpt-6.2-sol-healthcare':   { input: 2,  output: 10, cachedInput: 0.1, longContext: true, fastMult: 2, cacheWriteMult: 1.25 },
@@ -1481,6 +1509,9 @@ const PRICING_OPENAI = {
   // no long-context tier, no Fast, no write price.
   'gpt-rosalind-research':    { input: 5,  output: 25, cachedInput: 0.5 },
   'gpt-rosalind-discovery':   { input: 5,  output: 25, cachedInput: 0.5 },
+  // "chat-latest" = whatever model ChatGPT runs now (a moving alias, so the
+  // price is the one listed today). No long-context tier, Fast or write price.
+  'chat-latest':        { input: 5,    output: 30,  cachedInput: 0.5 },
   // Pro rows: the pricing page lists a >272K tier for 5.5-pro and 5.4-pro
   // ($60/$270, no cached discount at either length — cached bills at input,
   // ×2 there too); 5.2-pro and 5-pro have none.
@@ -1853,7 +1884,8 @@ function claudeDir() {
 // ~/.claude wedges the whole server (the request never returns).
 const WALK_MAX_DEPTH = 40;
 // `zst` (Codex only) also collects compressed `*.jsonl.zst` rollouts.
-function walkJsonl(dir, out, seen, depth, zst) {
+// `skip` = names of folders (below the root's own children) not to enter.
+function walkJsonl(dir, out, seen, depth, zst, skip) {
   if (out === undefined) { out = []; seen = new Set(); depth = 0; }
   if (depth > WALK_MAX_DEPTH) return out;
 
@@ -1886,7 +1918,8 @@ function walkJsonl(dir, out, seen, depth, zst) {
       } catch (_) { continue; }
     }
     if (isDir) {
-      walkJsonl(full, out, seen, depth + 1, zst);
+      if (skip && depth > 0 && skip.has(ent.name)) continue;
+      walkJsonl(full, out, seen, depth + 1, zst, skip);
     } else if (isFile && (ent.name.endsWith('.jsonl') || (zst && ent.name.endsWith('.jsonl.zst')))) {
       out.push(full);
     }
@@ -2545,20 +2578,79 @@ function iterationEntries(parent, mark) {
 
 const fileCache = new Map();
 
+// The lines of a log file: an array, or for a big file an iterable that reads it
+// piece by piece. Reading a file whole costs several times its size in memory,
+// and Node can't hold more than ~512 MB in one string, so a transcript over
+// that (Claude Code before 2.1.352 could grow one by gigabytes in very long
+// sessions) used to fail on every request and was never counted. Read-only.
+// null = can't be read right now, e.g. locked mid-write by Claude Code (common
+// on Windows): the caller must NOT cache that as "no data", but retry on the
+// next request. A read that fails part-way sets `failed` on the iterable: the
+// caller checks it after its loop and treats the file the same way.
+const READ_CHUNK_BYTES = 4 * 1024 * 1024; // also the size up to which a file is read whole
+const LINE_MAX_CHARS = 64 * 1024 * 1024;  // a longer line is no usage record: read past it
+function readLines(filePath, chunk = READ_CHUNK_BYTES, lineMax = LINE_MAX_CHARS) {
+  try {
+    if (fs.statSync(filePath).size <= chunk) return fs.readFileSync(filePath, 'utf8').split('\n');
+  } catch (_) { return null; }
+  const src = { failed: false };
+  src[Symbol.iterator] = function* () {
+    let fd;
+    try { fd = fs.openSync(filePath, 'r'); } catch (_) { src.failed = true; return; }
+    const buf = Buffer.allocUnsafe(chunk);
+    const dec = new StringDecoder('utf8');
+    let held = [], heldLen = 0; // the start of a line that runs into the next chunk
+    const line = (rest) => {
+      const s = !heldLen ? rest : heldLen + rest.length > lineMax ? '' : held.join('') + rest;
+      held = []; heldLen = 0;
+      return s;
+    };
+    try {
+      for (;;) {
+        let n;
+        try { n = fs.readSync(fd, buf, 0, chunk, null); } catch (_) { src.failed = true; return; }
+        const s = n ? dec.write(buf.subarray(0, n)) : dec.end();
+        let at = 0;
+        for (let nl = s.indexOf('\n'); nl >= 0; nl = s.indexOf('\n', at)) {
+          yield line(s.slice(at, nl));
+          at = nl + 1;
+        }
+        if (at < s.length) {
+          heldLen += s.length - at;
+          if (heldLen <= lineMax) held.push(s.slice(at));
+          else held = []; // too long: let go of what was read, keep counting
+        }
+        if (!n) break;
+      }
+      if (heldLen) yield line(''); // the last line, without a newline yet
+    } finally {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+  };
+  return src;
+}
+
+// Records parseFile never reads, told by how their line starts, so they are
+// not parsed at all. Claude Code also logs what it sends (api-request-*,
+// data-flow-records…; seen since 2.1.321): a third of a long session's
+// transcript. All of them start with their type; messages (user / assistant /
+// system / attachment) don't have to.
+const CLAUDE_OTHER_RECORD = /^\{"type":"(?!(?:user|assistant|system|attachment)")/;
+
+// Claude Code keeps other files beside its transcripts: spilled tool output,
+// MCP task results and (2.1.354) files saved from a connector. A .jsonl in
+// there is something the user downloaded or a tool printed, never usage.
+const CLAUDE_FILE_DIRS = new Set(['tool-results', 'mcp-tasks', 'connector-downloads']);
+function claudeTranscriptFiles() {
+  return walkJsonl(projectsRoot(), undefined, undefined, undefined, false, CLAUDE_FILE_DIRS);
+}
+
 // Parse a single .jsonl file into normalized entries + per-session metadata,
 // with per-file dedup applied. Malformed lines (incl. a partial trailing write
 // on a live session) are caught and skipped — this is normal, not an error.
 function parseFile(filePath) {
-  let raw;
-  try {
-    raw = fs.readFileSync(filePath, 'utf8');
-  } catch (_) {
-    // Read failed — e.g. the file is locked mid-write by Claude Code (common on
-    // Windows). Return null (not empty) so the caller does NOT cache this as
-    // "no data" and instead retries on the next request.
-    return null;
-  }
-  const lines = raw.split('\n');
+  const lines = readLines(filePath);
+  if (!lines) return null; // unreadable right now — retry, never "no data"
   const entries = [];
   const seen = new Map();       // per-file dedup: key -> index in entries
   const marks = [];             // parallel to entries: parse-time marks (see below)
@@ -2572,7 +2664,7 @@ function parseFile(filePath) {
   const desktopLogins = [];     // [{at, key}] — see noteDesktopAccounts
 
   for (const line of lines) {
-    if (!line) continue;
+    if (!line || CLAUDE_OTHER_RECORD.test(line)) continue;
     let rec;
     try {
       rec = JSON.parse(line);
@@ -2697,6 +2789,7 @@ function parseFile(filePath) {
       sessionMeta[e.sessionId].project = e.project;
     }
   }
+  if (lines.failed) return null; // a read failed part-way — retry
   // Expand advisor sub-inferences and billed declined attempts from the KEPT
   // copy of each message. The marks array is local, so nothing transient ever
   // reaches the mtime cache.
@@ -2796,6 +2889,10 @@ function codexSpeedFor(model, tier, ts) {
 // has it); older Node skips them with one log line.
 // Returns the text, null = transient (retried next request) or undefined =
 // permanent (an empty parse is cached until the file's mtime changes).
+// LIMITATION: a rollout over ~512 MB is read while plain (readLines) but not
+// once Codex has compressed it: it is decompressed into one string. Compression
+// is opt-in and for rollouts of 7+ days, whose finished days the history archive
+// already holds.
 const ZSTD_MAX_OUT = require('buffer').constants.MAX_STRING_LENGTH; // can't become a string past this anyway
 let zstdMissingWarned = false;
 const zstdBadWarned = new Set();
@@ -2823,17 +2920,15 @@ function readCodexZst(f) {
 const CODEX_EMPTY_PARSE = () => ({ entries: [], sessionMeta: {}, ultracodeSessions: [], effortEvents: [], codexRateSnapshot: null, conv: null });
 
 function parseCodexFile(filePath) {
-  let raw;
+  let lines;
   if (filePath.endsWith('.zst')) {
-    raw = readCodexZst(filePath);
+    const raw = readCodexZst(filePath);
     if (raw === null) return null;
     if (raw === undefined) return CODEX_EMPTY_PARSE();
+    lines = raw.split('\n');
   } else {
-    try {
-      raw = fs.readFileSync(filePath, 'utf8');
-    } catch (_) {
-      return null; // locked mid-write — retry next request, do not cache
-    }
+    lines = readLines(filePath);
+    if (!lines) return null; // locked mid-write — retry next request, do not cache
   }
   // The file's own name without .jsonl / .jsonl.zst — the identity of a
   // rollout without a session_meta. Shared by both forms so a compressed
@@ -2959,7 +3054,7 @@ function parseCodexFile(filePath) {
     if (rl.credits && typeof rl.credits === 'object' && (!rateCredits || ts >= rateCredits.ts)) rateCredits = { ts, v: rl.credits };
   };
 
-  for (const line of raw.split('\n')) {
+  for (const line of lines) {
     if (!line) continue;
     let rec;
     try { rec = JSON.parse(line); } catch (_) { continue; } // partial trailing write
@@ -3158,6 +3253,7 @@ function parseCodexFile(filePath) {
       continue;
     }
   }
+  if (lines.failed) return null; // a read failed part-way — retry
   // A guardian rollout's token_usage_record entries replace its token_count
   // ones (same usage, one per response; token_count carries no response id
   // to dedup against the parent's copy). One written by Codex before the
@@ -4012,7 +4108,7 @@ function codexMetersFromSnapshot(snap, now = Date.now()) {
 // one-line "parsed X, skipped Y (cached)" so the mtime cache is observable.
 function parseAll() {
   const walkT0 = Date.now();
-  const claudeFiles = walkJsonl(projectsRoot());
+  const claudeFiles = claudeTranscriptFiles();
   // sessions/ + archived_sessions/, plain and compressed (codexRolloutFiles).
   const { files: codexFiles, archived: codexArchivedSet } = codexRolloutFiles();
   // Other agents — each discovered independently; absent dirs yield [] so the
@@ -5644,9 +5740,15 @@ function buildSummary(sourceFilter, opts) {
   // the local rollout logs — no opt-in needed, nothing leaves the machine.
   // With the Codex account opt-in on, the account-wide reading from
   // chatgpt.com (wham/usage) is laid over them: each window comes from
-  // whichever reading is fresher. Account-level, so computed from the
-  // unfiltered parse.
-  payload.codexMeters = codexMetersFromSnapshot(mergeCodexRate(codexRateSnapshot, codexLimitsForPayload(background)));
+  // whichever reading is fresher. That reply lists every window the login has,
+  // so it retires all local ones from before it: a window it lacks is another
+  // login's, or an earlier plan's. A reply without windows (a spend-controlled
+  // account) retires nothing. A switch of Codex login retires the old login's
+  // local ones either way. Account-level, so computed from the unfiltered parse.
+  const codexAccountRate = codexLimitsForPayload(background);
+  const codexListedAt = codexAccountRate && Object.keys(codexAccountRate.windows).length ? codexAccountRate.ts : 0;
+  payload.codexMeters = codexMetersFromSnapshot(mergeCodexRate(
+    codexRateSince(codexRateSnapshot, Math.max(codexLogin.since, codexListedAt)), codexAccountRate));
   // Codex account TOKEN totals (all devices) — opt-in, ChatGPT endpoint.
   payload.codexUsage = codexUsageForPayload(background);
   if (payload.codexUsage.enabled) payload.codexUsage.limits = codexLimitsStatus();
@@ -6133,7 +6235,7 @@ function rateLimitHeaders(h) {
 // https.
 function fetchUrl(u, opts, cb) {
   cb = once(cb); // error + end / timeout can otherwise both fire it
-  const { asStream = false, timeoutMs = 20000, redirects = 5, headers = null } = opts || {};
+  const { asStream = false, timeoutMs = 20000, redirects = 5, headers = null, errorBody = false } = opts || {};
   let mod;
   try { mod = u.startsWith('https:') ? require('https') : http; } catch (e) { return cb(e); }
   // mod.get can throw SYNCHRONOUSLY (bad URL, header values with invalid
@@ -6141,6 +6243,7 @@ function fetchUrl(u, opts, cb) {
   // fetch error — a corrupt credentials file must never 500 the caller or
   // strand its in-flight flag.
   let req;
+  let reasonDone = null; // set while an error answer's body is being read
   try {
   req = mod.get(u, {
     headers: {
@@ -6158,12 +6261,25 @@ function fetchUrl(u, opts, cb) {
       return fetchUrl(next, { asStream, timeoutMs, redirects: redirects - 1 }, cb);
     }
     if (sc !== 200) {
-      res.resume();
       const e = new Error('HTTP ' + sc);
       e.status = sc;
       if (res.headers && res.headers['retry-after']) e.retryAfter = res.headers['retry-after'];
       e.limitHeaders = rateLimitHeaders(res.headers);
-      return cb(e);
+      if (!errorBody) { res.resume(); return cb(e); }
+      // The server's own reason (e.body), only for a caller that cleans it up
+      // before anyone sees it. At most 8 KB and 5 s: a longer or slower answer
+      // is given up, and the error goes out without a reason.
+      let text = '', timer = null;
+      const done = () => { if (timer == null) return; clearTimeout(timer); timer = null; e.body = text; cb(e); };
+      const giveUp = () => { text = ''; done(); req.destroy(); };
+      timer = setTimeout(giveUp, 5000);
+      reasonDone = done; // the connection breaking now must not hide the status
+      res.setEncoding('utf8');
+      res.on('data', (d) => { text += d; if (text.length > 8192) giveUp(); });
+      res.on('end', done);
+      res.on('error', done);
+      res.on('close', done);
+      return;
     }
     if (asStream) return cb(null, res);
     let body = '';
@@ -6174,7 +6290,7 @@ function fetchUrl(u, opts, cb) {
   });
   } catch (e) { return cb(e); }
   req.on('timeout', () => req.destroy(new Error('timed out')));
-  req.on('error', (e) => cb(e));
+  req.on('error', (e) => (reasonDone ? reasonDone() : cb(e)));
 }
 
 // Release asset names. A release publishes nightglass-* AND byte-identical
@@ -9215,7 +9331,20 @@ const codexUsageState = {
 let codexUsageInFlight = false;
 let codexUsage429Streak = 0;
 
-// ~/.codex/auth.json → { token, accountId } or null. An API-key-only login
+// Whose login it is, to notice a switch: a hash of the person's id and the
+// workspace's. The person's id is a claim of the id token (read, not verified:
+// it only has to tell two logins apart), the same after a token refresh or a
+// new sign-in. Without that claim: the id of this one sign-in.
+function codexLoginWho(t) {
+  let user = null;
+  try {
+    const c = JSON.parse(Buffer.from(t.id_token.split('.')[1], 'base64url').toString('utf8'))['https://api.openai.com/auth'];
+    user = c.chatgpt_user_id || c.user_id || null;
+  } catch (_) {}
+  return crypto.createHash('sha256').update(JSON.stringify([user || t.login_owner_id || null, t.account_id || null])).digest('hex');
+}
+
+// ~/.codex/auth.json → { token, accountId, who } or null. An API-key-only login
 // (no ChatGPT tokens) can't call the account endpoint — treated as no-login.
 // Values go into HTTP headers, so anything with header-invalid characters
 // (a corrupt or hand-edited file) is rejected here rather than allowed to
@@ -9229,10 +9358,51 @@ function readCodexAuth() {
       return {
         token: t.access_token,
         accountId: typeof t.account_id === 'string' && HEADER_SAFE.test(t.account_id) ? t.account_id : null,
+        who: codexLoginWho(t),
       };
     }
   } catch (_) { /* missing/unreadable → no-login */ }
   return null;
+}
+
+// Codex can keep more than one ChatGPT login and switch between them (since
+// 0.178.0): the one in use sits at the top of auth.json, the rest under
+// other_sessions, which is never read. The token totals and plan limits below
+// belong to ONE login, so a switch drops them, with the old login's waits, and
+// asks again at once. `who` = codexLoginWho, in memory only, never logged or
+// in a payload. `since` = when the last switch happened (0 = none seen),
+// `seen` = when this login was last found in use.
+const codexLogin = { who: null, sig: undefined, since: 0, seen: 0 };
+function pollCodexLogin() {
+  const now = Date.now();
+  const sig = codexAuthSig();
+  if (sig === codexLogin.sig) { codexLogin.seen = now; return; }
+  const auth = readCodexAuth();
+  if (!auth) return; // signed out, or the file is being replaced: look again next time
+  const { who: was, seen } = codexLogin;
+  Object.assign(codexLogin, { who: auth.who, sig, seen: now });
+  if (!was || was === auth.who) return;
+  // The file's mtime — but a login file copied into place can keep an older
+  // one, and the switch came after the old login was last seen.
+  codexLogin.since = Math.max(seen, Math.min(now, parseFloat(sig) || now));
+  clearCodexLoginLatches();
+  resetCodexUsage(true);
+  resetCodexLimits(true);
+  console.log('[nightglass] codex account: another ChatGPT login is in use — reading its usage and limits');
+}
+// Did the login change while a request was out? Its answer is the old login's.
+function codexLoginMoved(who) {
+  pollCodexLogin();
+  return codexLogin.who !== who;
+}
+// The local limit snapshots read at `since` or later. They don't say whose
+// they are: the ones from before a switch were the old login's.
+function codexRateSince(rs, since) {
+  if (!rs || !since) return rs;
+  const keep = (x) => (x && x.ts >= since ? x : null);
+  const windows = {};
+  for (const slot of Object.keys(rs.windows)) if (keep(rs.windows[slot])) windows[slot] = rs.windows[slot];
+  return { ...rs, windows, latest: keep(rs.latest), plan: keep(rs.plan), credits: keep(rs.credits) };
 }
 
 // Normalize TokenUsageProfile.stats. All fields are optional server-side;
@@ -9348,6 +9518,7 @@ function latchCodexLogin(which, sig, err) {
 function refreshCodexUsage(done) {
   if (!codexUsageEnabled()) { codexUsageState.status = 'off'; return done && done(codexUsageState); }
   if (codexUsageInFlight) return done && done(codexUsageState);
+  pollCodexLogin();
   if (codexLoginLatched('usage', Date.now())) {
     codexUsageState.status = 'expired';
     codexUsageState.error = codexLoginRejectedMessage(codexLoginLatches.usage.code);
@@ -9376,6 +9547,7 @@ function refreshCodexUsage(done) {
     // Disabled while the request was in flight: the off-handler already
     // cleared the state — don't resurrect it with a stale write.
     if (!codexUsageEnabled()) { codexUsageState.status = 'off'; return done && done(codexUsageState); }
+    if (codexLoginMoved(auth.who)) return done && done(codexUsageState);
     codexUsageState.fetchedAt = Date.now();
     if (err) {
       if (err.status === 429) {
@@ -9523,6 +9695,7 @@ function refreshCodexLimits(done) {
   if (!codexUsageEnabled()) { codexLimitsState.status = 'off'; return done && done(codexLimitsState); }
   if (!CODEX_LIMITS_API_URL) { codexLimitsState.status = 'skipped'; return done && done(codexLimitsState); }
   if (codexLimitsInFlight) return done && done(codexLimitsState);
+  pollCodexLogin();
   if (codexLoginLatched('limits', Date.now())) {
     codexLimitsState.status = 'expired';
     codexLimitsState.error = 'codex plan limits: waiting for a fresh Codex login (HTTP ' + codexLoginLatches.limits.code + ')';
@@ -9548,6 +9721,7 @@ function refreshCodexLimits(done) {
   fetchUrl(CODEX_LIMITS_API_URL, { timeoutMs: 8000, headers }, (err, body) => {
     codexLimitsInFlight = false;
     if (!codexUsageEnabled()) { codexLimitsState.status = 'off'; return done && done(codexLimitsState); }
+    if (codexLoginMoved(auth.who)) return done && done(codexLimitsState);
     codexLimitsState.fetchedAt = Date.now();
     if (err) {
       if (err.status === 429) {
@@ -9601,6 +9775,7 @@ function refreshCodexLimits(done) {
 // hand the last good reading to the payload merge; null while off.
 function codexLimitsForPayload(background) {
   if (!codexLimitsOwner || !codexUsageEnabled() || !CODEX_LIMITS_API_URL) return null;
+  pollCodexLogin();
   const due = !codexLoginLatched('limits', Date.now()) && Date.now() >= (codexLimitsState.nextAttemptAt || 0);
   const bgOk = !background || (Date.now() - (codexLimitsState.fetchedAt || 0) >= BACKGROUND_METERS_MS);
   if (due && bgOk) refreshCodexLimits(); // async; the next poll picks it up
@@ -9616,6 +9791,17 @@ function codexLimitsStatus() {
       ? codexUsageRateLimitMessage((codexLimitsState.nextAttemptAt || 0) - Date.now())
       : codexLimitsState.error,
   };
+}
+function resetCodexUsage(clear) {
+  codexUsage429Streak = 0;
+  codexUsageState.nextAttemptAt = 0;
+  if (clear) {
+    codexUsageState.status = 'off';
+    codexUsageState.stats = null;
+    codexUsageState.error = null;
+    codexUsageState.fetchedAt = null;
+    codexUsageState.lastGoodAt = null;
+  }
 }
 function resetCodexLimits(clear) {
   codexLimits429Streak = 0;
@@ -9634,6 +9820,7 @@ function resetCodexLimits(clear) {
 // only pokes chatgpt.com when the token totals are already stale.
 function codexUsageForPayload(background) {
   if (!codexUsageEnabled()) return { enabled: false };
+  pollCodexLogin();
   const due = !codexLoginLatched('usage', Date.now()) && Date.now() >= (codexUsageState.nextAttemptAt || 0);
   const bgOk = !background || (Date.now() - (codexUsageState.fetchedAt || 0) >= BACKGROUND_METERS_MS);
   if (due && bgOk) {
@@ -10151,7 +10338,8 @@ function meshyForPayload(background) {
 //              hours are dropped and fetched again next time.
 //   estimate — the hours AFTER that from the legacy hourly token report
 //              GET /v1/organizations/usage_report/messages (~30 min lag,
-//              tokens only), priced at LIST price through priceFor and flagged
+//              tokens only; split by speed where the organization's report
+//              allows it), priced at LIST price through priceFor and flagged
 //              `estimate`. A billed refresh that covers an hour deletes its
 //              estimate rows, so an hour is billed or estimated, never both.
 //
@@ -10189,6 +10377,10 @@ function meshyForPayload(background) {
 const ANTHROPIC_ADMIN_BASE = String(envv('ANTHROPIC_ADMIN_API') || 'https://api.anthropic.com').replace(/\/+$/, '');
 const ANTHROPIC_API_VERSION = '2026-10-21';
 const ANTHROPIC_ANALYTICS_BETA = 'analytics-usage-cost-2026-08-24';
+// For the hourly report's split by speed: Anthropic's reference used to ask
+// for this header there. Its pages now list the header without saying so, and
+// a report asked without it was seen answering HTTP 400.
+const ANTHROPIC_SPEED_BETA = 'fast-mode-2026-02-01';
 function aapiEnvMs(name, dflt) {
   const v = parseInt(envv(name), 10);
   return isFinite(v) && v >= 0 ? v : dflt; // explicit 0 honoured (test hook)
@@ -10245,6 +10437,7 @@ let aapiInFlight = false;
 let aapi429Streak = 0;
 let aapiErrStreak = 0;          // non-429 billed failures in a row (doubling retry)
 let aapiSpanMs = null;          // per-request span; halved after a "too many pages" (busy orgs)
+let aapiNoSpeed = false;        // the hourly report refused the split by speed: read without it this session
 let aapiGoodKeyHash = null;     // fingerprint of the key the last billed read succeeded with — NEVER the key
 let aapiLastKeyHash = null;     // fingerprint of the key the last refresh used (a locked config.json can't be read)
 // Set when a dashboard "off" could not be saved to config.json: the source is
@@ -10455,8 +10648,28 @@ const aapiIso = (ts) => new Date(ts).toISOString().replace(/\.\d{3}Z$/, 'Z');
 function aapiGet(pathname, params, key, beta, cb) {
   const qs = params.map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
   const headers = { 'x-api-key': key, 'anthropic-version': ANTHROPIC_API_VERSION, 'Accept': 'application/json', 'User-Agent': AAPI_USER_AGENT };
-  if (beta) headers['anthropic-beta'] = ANTHROPIC_ANALYTICS_BETA;
-  fetchUrl(ANTHROPIC_ADMIN_BASE + pathname + (qs ? '?' + qs : ''), { timeoutMs: 30000, redirects: 0, headers }, cb);
+  if (beta) headers['anthropic-beta'] = beta;
+  fetchUrl(ANTHROPIC_ADMIN_BASE + pathname + (qs ? '?' + qs : ''), { timeoutMs: 30000, redirects: 0, headers, errorBody: true }, (err, body, hdrs) => {
+    if (err && err.body != null) {
+      const why = aapiErrorText(err.body, key);
+      delete err.body;
+      if (why) err.message += ': ' + why;
+    }
+    cb(err, body, hdrs);
+  });
+}
+// Anthropic's own words for a refused request, from {type: 'error', error:
+// {type, message}}, made fit for the log and the payload: one line, at most
+// 200 characters, no control or invisible characters, and never the key or
+// anything that looks like one. '' when there are none (a proxy's HTML page).
+function aapiErrorText(body, key) {
+  let m = null;
+  try { const j = JSON.parse(body); m = j && j.error && j.error.message; } catch (_) { /* no reason to show */ }
+  if (typeof m !== 'string') return '';
+  // Invisible characters go first: one inside a key would hide it from the cut.
+  m = m.replace(/\s+/g, ' ').replace(METER_NAME_JUNK, '');
+  if (key) m = m.split(key).join('[key]');
+  return m.replace(/sk-ant-[\w-]+/gi, '[key]').replace(/ {2,}/g, ' ').trim().slice(0, 200).replace(/[\s.]+$/, '');
 }
 let aapiLastRequestAt = 0;
 function aapiPaced(fn) {
@@ -10670,10 +10883,15 @@ function refreshAnthropicApi(done, opts) {
       endH - AAPI_EST_MAX_HOURS * HOUR_MS);
     if (endH <= startH) { store.est = []; store.estFrom = store.estTo = null; aapiState.estimateError = null; aapiState.estimateLimited = false; return wrapUp(billedOk); }
     const params = [['starting_at', aapiIso(startH)], ['ending_at', aapiIso(endH)], ['bucket_width', '1h'], ['limit', '168'],
-      ['group_by[]', 'model'], ['group_by[]', 'api_key_id'], ['group_by[]', 'service_tier'], ['group_by[]', 'speed'],
+      ['group_by[]', 'model'], ['group_by[]', 'api_key_id'], ['group_by[]', 'service_tier'],
       ['group_by[]', 'inference_geo'], ['group_by[]', 'context_window']];
-    aapiPaged('/v1/organizations/usage_report/messages', params, key, false, (err, res) => {
+    // The split by speed is the one part an organization's report may refuse
+    // (400). It is then read without: fast-mode calls count at the standard
+    // price until their billed figure arrives, instead of no estimate at all.
+    const read = (bySpeed, refused) => aapiPaged('/v1/organizations/usage_report/messages',
+      bySpeed ? params.concat([['group_by[]', 'speed']]) : params, key, bySpeed ? ANTHROPIC_SPEED_BETA : null, (err, res) => {
       if (!still()) return end();
+      if (err && err.status === 400 && bySpeed) return read(false, err.message);
       if (err) {
         // A 401/403 from the hourly report with a key the BILLED read just
         // accepted is that endpoint's trouble, not a bad key: only the
@@ -10691,6 +10909,11 @@ function refreshAnthropicApi(done, opts) {
         console.warn('[nightglass] anthropic api: ' + msg);
         return wrapUp(billedOk);
       }
+      if (refused) {
+        aapiNoSpeed = true;
+        console.warn('[nightglass] anthropic api: the hourly report refused the split by speed (' + refused +
+          '); fast-mode calls are estimated at the standard price until they are billed');
+      }
       const through = store.billedThrough;
       store.est = aapiEstimateRecords(res.rows).filter((r) => r.h >= startH && r.h < endH && (through == null || r.h >= through));
       store.estFrom = startH; store.estTo = endH;
@@ -10699,6 +10922,7 @@ function refreshAnthropicApi(done, opts) {
       aapiState.nextEstimateAt = Math.max(aapiState.nextEstimateAt, Date.now() + AAPI_ESTIMATE_MS);
       wrapUp(billedOk);
     }, still);
+    read(!aapiNoSpeed);
   };
 
   let billedMsg = null;
@@ -10750,12 +10974,12 @@ function refreshAnthropicApi(done, opts) {
     }
     const [s, e] = chunks[ci];
     const base = [['starting_at', aapiIso(s)], ['ending_at', aapiIso(e)], ['time_bucket_width', '1h'], ['limit', '1000']];
-    aapiPaged('/v1/organizations/analytics/usage', base.concat(groups, [['order_by', 'time'], ['order', 'asc']]), key, true, (err, u) => {
+    aapiPaged('/v1/organizations/analytics/usage', base.concat(groups, [['order_by', 'time'], ['order', 'asc']]), key, ANTHROPIC_ANALYTICS_BETA, (err, u) => {
       if (err) return billedFail(err);
       if (!still()) return end();
       for (const r of u.rows) usageRows.push(r);
       aapiPaged('/v1/organizations/analytics/cost',
-        base.concat(groups, [['group_by[]', 'cost_type'], ['order_by', 'time'], ['order', 'asc']]), key, true, (err2, c) => {
+        base.concat(groups, [['group_by[]', 'cost_type'], ['order_by', 'time'], ['order', 'asc']]), key, ANTHROPIC_ANALYTICS_BETA, (err2, c) => {
           if (err2) return billedFail(err2);
           if (!still()) return end();
           for (const r of c.rows) costRows.push(r);
@@ -10990,6 +11214,7 @@ function resetAnthropicApiState(status) {
   aapiState.billedLimited = false; aapiState.estimateLimited = false; aapiState.billedUnavailable = false;
   aapi429Streak = 0;
   aapiErrStreak = 0;
+  aapiNoSpeed = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -14494,10 +14719,7 @@ function startServer(port, host, opts) {
             if (accountsState.accounts[k].meters) { delete accountsState.accounts[k].meters; accountsState.dirty = true; }
           }
           persistAccounts(true);
-          codexUsageState.status = 'off';
-          codexUsageState.stats = null;
-          codexUsageState.error = null;
-          codexUsageState.fetchedAt = null;
+          resetCodexUsage(true);
           resetCodexLimits(true); // the account's plan-limit reading goes too
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, meters: { enabled: false } }));
@@ -14509,8 +14731,7 @@ function startServer(port, host, opts) {
         metersState.nextAttemptAt = 0;
         clearClaudeAccountBackoff();
         persistMetersCache(); // drop a saved backoff — this attempt is deliberate
-        codexUsage429Streak = 0;
-        codexUsageState.nextAttemptAt = 0;
+        resetCodexUsage(false);
         refreshCodexUsage(); // async; the summary poll picks it up
         resetCodexLimits(false);
         refreshCodexLimits();
@@ -14565,8 +14786,7 @@ function startServer(port, host, opts) {
         // Forced: the saved backoff (restored across a restart or live) is
         // cleared too, so a restart after this doesn't resurrect it.
         persistMetersCache();
-        codexUsage429Streak = 0;
-        codexUsageState.nextAttemptAt = 0;
+        resetCodexUsage(false);
         refreshCodexUsage();
         resetCodexLimits(false);
         refreshCodexLimits();
@@ -16019,8 +16239,8 @@ function cliCommand() { return seaApi ? path.basename(process.execPath) : 'node 
 //     settings.json; since then it saves per model under
 //     `modelSettings.<canonical id>.effortLevel` (and user settings ignore a
 //     top-level effortLevel for Opus 5.5, Sonnet 5.5, Haiku 5.5, Fable 5.2 and
-//     newer). Defaults: Fable 5.2 / Opus 5.5 / Sonnet 5.5 / Haiku 5.5 medium,
-//     Opus 4.7 xhigh, other models high.
+//     newer). Defaults: Fable 5.2, Haiku 5.5 and Opus / Sonnet 5.5 and later
+//     medium, Opus 4.7 xhigh, other models high.
 // Registered as a SessionStart + UserPromptSubmit hook (see --effort-setup),
 // this subcommand appends changes to the sidecar log that readModes() joins in
 // — it matters for builds before 2.1.212 (whose transcripts carry no level)
@@ -16790,18 +17010,19 @@ function resolveHost(args) {
 // Phase 0 helper: print the observed top-level keys and usage keys from a
 // handful of real records so accessors can be confirmed against real data.
 function inspectSchema() {
-  const files = walkJsonl(projectsRoot());
+  const files = claudeTranscriptFiles();
   console.log(`[nightglass] --inspect-schema: found ${files.length} .jsonl file(s) under ${projectsRoot()}`);
   const topKeys = {}, msgKeys = {}, usageKeys = {}, entrypoints = {}, models = {};
   let sampled = 0, assistantWithUsage = 0;
   const SAMPLE_FILES = 8, SAMPLE_RECS = 200;
 
   for (const f of files.slice(0, SAMPLE_FILES)) {
-    let raw;
-    try { raw = fs.readFileSync(f, 'utf8'); } catch (_) { continue; }
+    const lines = readLines(f);
+    if (!lines) continue;
     let n = 0;
-    for (const line of raw.split('\n')) {
-      if (!line || n >= SAMPLE_RECS) continue;
+    for (const line of lines) {
+      if (n >= SAMPLE_RECS) break;
+      if (!line) continue;
       n++;
       let rec; try { rec = JSON.parse(line); } catch (_) { continue; }
       sampled++;
@@ -16929,7 +17150,7 @@ module.exports = {
   discordProviderArt, discordAntigravityArt, DISCORD_DEFAULT_CODEX_ART, DISCORD_DEFAULT_ANTIGRAVITY_ART,
   festiveSeason, discordFestiveActive, discordIdleArt, discordImageDefaults, DISCORD_FESTIVE_ART_BASE, DISCORD_FESTIVE_PINNED, PHONE_EDIT_ROUTES,
   DISCORD_FESTIVE_CLAUDE_ART, DISCORD_FESTIVE_CODEX_ART, DISCORD_FESTIVE_ANTIGRAVITY_ART, DISCORD_FESTIVE_IDLE_ART,
-  parseFile, parseEffortArgs, parseEffortStdout, mergeModes, annotateModes, discordIpcCandidates,
+  readLines, parseFile, parseEffortArgs, parseEffortStdout, mergeModes, annotateModes, discordIpcCandidates,
   fmtMoney, parseEcbXml, currencyInfo, usableCurrency, statusLineToolName, statusLineScriptToken, statusLineForwardsToUs, newLoginLatch, loginLatchHolds,
   sqliteOpen, sqliteTable, pbFields, parseAntigravityFile, antigravityModel,
   readConfiguredUltracode, readConfiguredEffort, readModes, formatStatusline, statuslineObservations,

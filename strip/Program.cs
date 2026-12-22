@@ -871,6 +871,13 @@ static class SummaryTransform
         foreach (var t in MeterScale.Sanitize(root.TryGetProperty("alertThresholds", out var at) ? at : default))
             thresholds.Add(t);
 
+        // Whose Claude bars these are, for UsageMerge: the signed-in account's key, "-" = signed out,
+        // null = the server doesn't track accounts.
+        string? claudeLogin = null;
+        if (root.TryGetProperty("accounts", out var acc) && acc.ValueKind == JsonValueKind.Object
+            && acc.TryGetProperty("enabled", out var aen) && aen.ValueKind == JsonValueKind.True)
+            claudeLogin = acc.TryGetProperty("current", out var ac) && ac.ValueKind == JsonValueKind.String ? ac.GetString() : "-";
+
         return new JsonObject
         {
             ["providers"] = providers,
@@ -878,6 +885,7 @@ static class SummaryTransform
             ["sources"] = Sources(root, srcCost30, dailySrc, cur),
             ["thresholds"] = thresholds,
             ["currency"] = cur.ToJson(),
+            ["claudeLogin"] = claudeLogin,
         }.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
     }
 
@@ -1799,7 +1807,8 @@ static class OpenMotion
 /// `progress` (meter) lines — e.g. the account meters are momentarily rate-limited or mid-recheck —
 /// and without this the Session/Weekly bars would just vanish. This carries the last-known meters
 /// forward into such a payload (stale-while-revalidate), so the bars stay visible until real values
-/// return. Operates on the {providers, errors} wrapper form only (our transformer always emits it).
+/// return - but only the same login's: after a switch the old bars are another account's limits.
+/// Operates on the {providers, errors} wrapper form only (our transformer always emits it).
 static class UsageMerge
 {
     public static string Merge(string previousJson, string currentJson)
@@ -1811,6 +1820,7 @@ static class UsageMerge
             var currentProviders = current?["providers"]?.AsArray();
             var previousProviders = previous?["providers"]?.AsArray();
             if (currentProviders is null || previousProviders is null) return currentJson;
+            bool sameClaudeLogin = SameLogin(ClaudeLogin(previous), ClaudeLogin(current));
 
             foreach (var providerNode in currentProviders)
             {
@@ -1818,6 +1828,9 @@ static class UsageMerge
                 var lines = providerNode?["lines"]?.AsArray();
                 if (id is null || lines is null) continue;
                 if (lines.Any(l => l?["type"]?.GetValue<string>() == "progress")) continue; // already has meters
+                // Codex: the server keeps a login's last reading itself, so no bars means none are known
+                // for the login in use now (it drops the old ones when the ChatGPT login changes).
+                if (id == "codex" || (id == "claude" && !sameClaudeLogin)) continue;
 
                 var previousLines = previousProviders
                     .FirstOrDefault(p => p?["providerId"]?.GetValue<string>() == id)?["lines"]?.AsArray();
@@ -1840,6 +1853,13 @@ static class UsageMerge
         }
         catch { return currentJson; }
     }
+
+    // Unknown on either side counts as the same login: accounts aren't tracked, or an older strip
+    // saved the payload.
+    private static bool SameLogin(string? a, string? b) => a is null || b is null || a == b;
+
+    private static string? ClaudeLogin(JsonNode? ui) =>
+        ui?["claudeLogin"] is JsonValue v && v.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;
 
     // True when the line carries a resetsAt that is already in the past. A line with no
     // resetsAt is never treated as expired — absence of a reset time is not evidence of
