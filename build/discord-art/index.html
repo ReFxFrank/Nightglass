@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>Nightglass holiday set</title>
+<script src="tracer.js"></script><script src="kit.js"></script><script src="cast.js"></script>
+<script>
+// index.html?scene=claude-thinking&spp=96&sub=2   (sub=1: no motion blur, faster)
+const Q = new URLSearchParams(location.search);
+document.write('<script src="scenes/' + (Q.get('scene') || 'claude-working').replace(/[^a-z0-9-]/g, '') + '.js"><\/script>');
+</script>
+<script>
+try { if (!window.THE_SCENE) throw new Error('the scene file did not call KIT.scene'); KIT.run(THE_SCENE, Q); } catch (e) { window.ERRORS.push(String(e.message || e)); }
+</script>

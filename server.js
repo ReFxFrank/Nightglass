@@ -71,7 +71,7 @@ const { StringDecoder } = require('string_decoder'); // readLines: a character s
 
 // Version — keep in sync with package.json (build/make-exe.mjs enforces this).
 // The constant keeps its v1 NAME: make-exe's drift check greps for it.
-const PULSE_VERSION = '3.0.8';
+const PULSE_VERSION = '3.0.9';
 // Product name (Burnglass in 2.0–2.7, Pulse up to v1.34). Must equal web/src
 // lib.js BRAND; sent as payload.brand and /api/health brand. BRAND_SLUG is the
 // lowercase file / exe / User-Agent form. The data folder keeps its Burnglass
@@ -11758,17 +11758,18 @@ const DISCORD_DEFAULT_ART_BASE = 'https://raw.githubusercontent.com/ReFxFrank/Ni
 // SHA (a short SHA can turn ambiguous and 404 later). Same rules as the Clawd
 // base: never move or delete these files at that commit; a new set gets a new base.
 const DISCORD_EXTRA_ART_BASE = 'https://raw.githubusercontent.com/ReFxFrank/Nightglass/6ded8285b7f84b7098ebdee062d5c4aec42eb6b5/.github/assets/discord/';
-// Holiday art (v3.0.4): the festive set under .github/assets/discord/festive/ —
-// transparent ANIMATED WEBP (Discord animates an https GIF or animated WebP).
-// The v3.0.3 GIF set stays at commit 74e05a9923ff9940d423be1574e9209840a91be3
-// FOREVER (shipped 3.0.3 copies link there); this is a new base for a new set.
+// Holiday art (v3.0.9): the festive set under .github/assets/discord/festive/ —
+// 3D toys, transparent ANIMATED WEBP (Discord animates an https GIF or animated
+// WebP). Two older sets stay at their commits FOREVER, because shipped copies
+// link there: v3.0.4's flat WebP set at 8243230fa20d981ad5f26154ad6792e18e5375e3,
+// v3.0.3's GIFs at 74e05a9923ff9940d423be1574e9209840a91be3.
 // PINNED like the Codex base — the release manager replaces the placeholder
 // below with the FULL 40-hex commit that first holds the art, before the
 // release is built (build/check-release-slug.mjs fails while anything but a
 // 40-hex SHA is still there, and checks in CI that the commit really holds the
 // files). Same rules as the other bases: never move or delete those files at
 // that commit; a new set gets a new base.
-const DISCORD_FESTIVE_ART_BASE = 'https://raw.githubusercontent.com/ReFxFrank/Nightglass/8243230fa20d981ad5f26154ad6792e18e5375e3/.github/assets/discord/festive/';
+const DISCORD_FESTIVE_ART_BASE = 'https://raw.githubusercontent.com/ReFxFrank/Nightglass/__FESTIVE_SHA__/.github/assets/discord/festive/';
 // Extension of the 512 px files Discord gets (build/check-release-slug.mjs reads the
 // names below from the festiveArt('…') calls + this constant).
 const DISCORD_FESTIVE_EXT = '.webp';
@@ -11848,7 +11849,7 @@ const DISCORD_DEFAULT_ANTIGRAVITY_ART = {
 };
 // Festive twins of the three tables (the Claude files carry a claude- prefix
 // there because the festive folder holds all four presences side by side), and
-// the festive idle art — the Nightglass lens, shown where the key 'pulse' is.
+// the festive idle art — the Nightglass snow globe, shown where the key 'pulse' is.
 const DISCORD_FESTIVE_CLAUDE_ART = {
   working: festiveArt('claude-working-512'),
   thinking: festiveArt('claude-thinking-512'),

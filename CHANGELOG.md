@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## v3.0.9 — Holiday art in 3D
 
+- **The holiday Discord art is redrawn as little 3D toys.** Clawd forges a gold star, ponders
+  baubles in a thought cloud, rings a hand bell and sleeps in an open present. Codex is a wind-up
+  computer in a string of lights, Antigravity a gold-rimmed star, and when no agent is active you
+  get the Nightglass ring as a snow globe.
+- Thirteen new animations in the same places: transparent background, December 1 to January 6
+  (local time), the same switch in System → Discord images, and your own images still win.
+- The first frame of each one is its clearest pose, because Discord on a phone shows only a still.
+- Older copies keep showing the set they shipped with.
 - **Anthropic API usage: fast-mode calls in the newest hours.** Anthropic's hourly report
   splits usage at most five ways and Nightglass asked for six, which is why that estimate
   never came through before v3.0.8. That version got it without the split by speed, so
