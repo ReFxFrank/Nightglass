@@ -119,7 +119,10 @@ const http = require('http');
 const PORT = +process.argv[2];
 let mode = 'ultra', hits = 0;
 const H = 3600e3, D = 86400e3;
-const iso = (ms) => new Date(Date.now() + ms).toISOString();
+// A window's end is fixed, as in reality: counted from each request it would drift past the
+// 2-minute same-window slack on a slow run, and E's status-line readings would count as an older window.
+const T0 = Date.now();
+const iso = (ms) => new Date(T0 + ms).toISOString();
 const credits = { is_enabled: true, monthly_limit: 5000, used_credits: 4600, utilization: 92, currency: 'USD' };
 function body() {
   if (mode === 'ultra') return { five_hour: null, seven_day: { utilization: 40, resets_at: iso(3 * D) }, extra_usage: credits,
@@ -299,7 +302,7 @@ stop_srv $SRVPID $P2
 echo "--- E: new readings vs redraws (status-line tags)"
 mode ok
 H3=$TMP/home3; mkdir -p "$H3"; echo '{"accountMeters": true}' > "$H3/config.json"
-start_srv $P3 "$H3" PULSE_METERS_CACHE_MS=600000 PULSE_METER_OBS_FRESH_MS=4000
+start_srv $P3 "$H3" PULSE_METERS_CACHE_MS=600000 PULSE_METER_OBS_FRESH_MS=1500
 waitfor $P3 e0 'm.status==="ok" && B("five_hour") && B("five_hour").pct===12' || true
 R5=$(jv e0 'Math.round(B("five_hour").resetsAt/1000)')
 obs() { # obs <sid|-> <api> <pct>
@@ -313,12 +316,12 @@ S1ID=aaaaaaaaaaaaaaaa; S2ID=bbbbbbbbbbbbbbbb; S3ID=cccccccccccccccc
 obs $S2ID 7 50; obs $S1ID 100 50; obs $S1ID 200 50
 obs $S1ID 300 3
 ok "$([ "$(fh e1)" = 3 ] && [ "$(jv e1 'B("five_hour").source')" = statusline ] && echo 1)" "E1: a new reading (api moved) replaces 50 with 3 at once — a limit refill (got $(jv e1 'B("five_hour").pct'))"
-for _ in 1 2 3 4 5 6 7 8 9; do obs $S2ID 7 50; sleep 0.5; done
+for _ in 1 2 3 4 5 6; do obs $S2ID 7 50; sleep 0.5; done
 ok "$([ "$(fh e2)" = 3 ] && echo 1)" "E2: another session redrawing its old 50 (api unchanged) never moves it (got $(jv e2 'B("five_hour").pct'))"
 obs - 0 2
 ok "$([ "$(fh e2b)" = 3 ] && echo 1)" "E2: an untagged (older) status line cannot lower a new reading"
 obs $S1ID 400 55; obs $S3ID 9 30
-for _ in 1 2 3 4 5 6 7 8 9; do obs $S3ID 9 30; sleep 0.5; done
+for _ in 1 2 3 4 5 6 7; do obs $S3ID 9 30; sleep 0.5; done
 ok "$([ "$(fh e3)" = 55 ] && echo 1)" "E3: a first-seen session's lower 30, redrawn past the freshness window, never replaces 55 (got $(jv e3 'B("five_hour").pct'))"
 curl -s -X POST -H 'X-Pulse: 1' "http://127.0.0.1:$P3/api/meters/recheck" >/dev/null
 obs $S3ID 9 30
