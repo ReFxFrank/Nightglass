@@ -222,7 +222,7 @@ can see and breaks that handoff:
   (2) **v3.0.4, transparent animated WebP**: the FULL commit
   **`8243230fa20d981ad5f26154ad6792e18e5375e3`** (thirteen `<name>-512.webp`,
   pinned in v3.0.4; every shipped copy from 3.0.4 to the release before v3.0.9 links there).
-  (3) **v3.0.9, 3D toys, transparent animated WebP**: the FULL commit **`__FESTIVE_SHA__`** (same
+  (3) **v3.0.9, 3D toys, transparent animated WebP**: the FULL commit **`a6f7199656ea77b0184a75db164de092809a1388`** (same
   thirteen names; the scenes and the path tracer are in `build/discord-art/`). The procedure for a
   future set: `DISCORD_FESTIVE_ART_BASE` carries the
   literal placeholder `__FESTIVE_SHA__` in source and the release manager
