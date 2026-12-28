@@ -310,7 +310,7 @@ can see and breaks that handoff:
   `breakdown.png`, `activity.png`, `meshy.png`, `system.png` (996 px wide, shown at
   `width="996"`; `system.png` is a Windows install look, page data rewritten in the
   browser), `wide.png` (2560 wide,
-  scaled to 1600x900, shown at 920), `mini.png` and `mobile.png` (dark + light side by side);
+  scaled to 1600x900, shown at 920), `agents.png` (1440x760) + `agent-office.png` (1440x810; both shown at 920), `mini.png` and `mobile.png` (dark + light side by side);
   `strip-popover.png` (2×, show at `width="372"`), `strip-open.gif` (open
   animation; its taskbar strip is an HTML mock of `StripForm.Render`'s usage
   view — provider glyph + % USED, second line amber at the first threshold,

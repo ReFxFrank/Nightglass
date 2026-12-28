@@ -71,7 +71,7 @@ const { StringDecoder } = require('string_decoder'); // readLines: a character s
 
 // Version — keep in sync with package.json (build/make-exe.mjs enforces this).
 // The constant keeps its v1 NAME: make-exe's drift check greps for it.
-const PULSE_VERSION = '3.1.0';
+const PULSE_VERSION = '3.2.0';
 // Product name (Burnglass in 2.0–2.7, Pulse up to v1.34). Must equal web/src
 // lib.js BRAND; sent as payload.brand and /api/health brand. BRAND_SLUG is the
 // lowercase file / exe / User-Agent form. The data folder keeps its Burnglass

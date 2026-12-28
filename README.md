@@ -74,6 +74,8 @@ small executable, needs no configuration, and your usage data never leaves your 
 - **Claude Code and OpenAI Codex**, read automatically, subagents and advisor calls included.
 - **Gemini CLI, Antigravity, Continue, Cline and Roo Code**, read from their own local logs.
 - **Custom sources**: point Nightglass at a JSONL log your own agent writes.
+- **Agents** (experimental, opt-in): every live session on its own page, the ones waiting on
+  you first, or as a 3D office you can walk through.
 - **Current list prices** for Anthropic, OpenAI, Google Gemini, Z.ai GLM, Kimi and DeepSeek,
   including cache reads and writes, fast mode, long context, US-only inference and
   DeepSeek's off-peak discount.
@@ -157,6 +159,22 @@ Effort levels are read from your transcripts with no setup (see
 **When you work** shades a weekday × hour grid by spend or by messages, so your busiest
 hours stand out. **Recent sessions** lists each session with its project and first prompt,
 source, models, effort, cost, tokens, messages and when it was last active.
+
+### Agents and the Agent Office (experimental, opt-in)
+
+<img src=".github/assets/agents.png" alt="The Agents page: two sessions waiting on you at the top, then seven at work with their project, what they are doing, model, effort and spend" width="920" height="486" />
+
+Turn on **Agents** in **System** and an icon joins the bar on the left. Its page lists every
+live Claude Code, Codex and Antigravity session with its project, what it is doing, model,
+effort and spend, the ones **waiting on you** first.
+
+<img src=".github/assets/agent-office.png" alt="The Agent Office from above: a dark control room with a glass room per project, robots at their desks, and two standing under amber light because they wait on you" width="920" height="518" />
+
+The **Agent Office** shows the same sessions as a place: a glass room for each project, a
+desk for each session, and a raised hand under an amber light when one needs you. Look at the
+whole floor or walk through it. **Stream-safe** swaps every name for a neutral label, and a
+**view for OBS** always does. Keys and settings:
+[Configuration](docs/configuration.md#agents-experimental).
 
 ### Meshy credits (opt-in)
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v3.2.0 — Agents and the Agent Office
 
 - **Agents (experimental, off by default): every live session on its own.** `GET /api/agents`
   lists each Claude Code, Codex and Antigravity session with its project, state, what it is
