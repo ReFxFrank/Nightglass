@@ -15,6 +15,9 @@
   through it, press N for the next waiting agent, or pick one from the list. It opens from the
   Agents page, draws nothing while its tab is hidden, and stands still with reduced motion or
   lite graphics. Its 3D code loads only when you open it, from your own PC.
+- **Extras for the office,** in its own settings: a wall display with today's spend and your limits
+  (press B to go up to it), a quiet tone when an agent starts waiting on you (off until you turn
+  it on), and a view for OBS: the office alone, always with neutral names and without the spend.
 - **Stream-safe:** one setting swaps project names, titles, file names and tool names for
   neutral labels in every window at once.
 

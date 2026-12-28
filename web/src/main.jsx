@@ -67,6 +67,7 @@ window.addEventListener('hashchange', stripPairingFromUrl);
 const PAGES = {
   '#agents': { load: () => import('./agents/Agents.jsx'), Page: null },
   '#office': { load: () => import('./office/Office.jsx'), Page: null },
+  '#office-stream': { load: () => import('./office/Office.jsx').then((m) => ({ default: m.OfficeStream })), Page: null },
 };
 function pageFor(hash) {
   const p = PAGES[hash];

@@ -14,7 +14,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { arrange, loadPlan, look, measure, savePlan } from './plan.js';
-import { DESK_TEX, SIGN_PX, WALL, canvasTexture, floorTexture, fontsReady, glowTexture, markTexture, paintDesk, paintSign, readPalette, wallTexture } from './paint.js';
+import { BOARD, DESK_TEX, SIGN_PX, WALL, canvasTexture, floorTexture, fontsReady, glowTexture, markTexture, paintBoard, paintDesk, paintSign, readPalette, wallTexture } from './paint.js';
 import { PLATE_H, Pool, Robots, SCREEN, SEAT, copyPose, ease, furniture, poseOf } from './robots.js';
 
 const AMBIENT_FPS = 12;
@@ -30,7 +30,7 @@ const smooth = (t) => t * t * (3 - 2 * t);
 const turnTo = (a, b) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
 export class World {
-  // on: { pick(id), hover(id), aim(id), view(name), locked(bool), lost() }
+  // on: { pick(id), board(), hover(id), aim(id), view(name), locked(bool), lost() }
   constructor(host, on, { still, insets }) {
     this.on = on; this.host = host; this.still = still; this.insets = insets;
     const canvas = this.canvas = document.createElement('canvas');
@@ -49,6 +49,7 @@ export class World {
     // Room names over the overview, as text: sharp at any distance. They sit in
     // the canvas's box, so they are hidden together with it.
     this.tagBox = document.createElement('div'); this.tagBox.className = 'of-tags'; this.tagBox.setAttribute('aria-hidden', 'true'); host.appendChild(this.tagBox);
+    this.boardTag = document.createElement('b'); this.boardTag.hidden = true; this.tagBox.appendChild(this.boardTag);
     this.plan = loadPlan(); this.geo = null; this.bots = new Map(); this.signs = new Map();
     this.selected = null; this.hovered = null; this.aimed = null; this.first = true;
     this.time = 0; this.last = 0; this.ratio = 1; this.slow = 0; this.frames = 0; this.dirty = true;
@@ -60,8 +61,9 @@ export class World {
       shell: lam(), trim: lam(), dark: lam(), light: flat(), chair: lam(), top: lam(), frame: lam(), case: lam(), bulb: flat(),
       glow: flat({ transparent: true, depthWrite: false }), shade: flat({ transparent: true, depthWrite: false }), ring: flat(),
       floor: lam(), wall: lam(), ceiling: flat(), carpet: lam(), edge: flat(), bar: flat(),
-      glass: flat({ transparent: true, depthWrite: false, side: DoubleSide }), rail: lam(), mark: flat({ transparent: true }), sign: null,
+      glass: flat({ transparent: true, depthWrite: false, side: DoubleSide }), rail: lam(), mark: flat({ transparent: true }), board: flat(), sign: null,
     };
+    this.board = null; this.boardTex = canvasTexture(...BOARD.px, this.aniso); this.mats.board.map = this.boardTex;
     this.glowTex = glowTexture(); this.mats.glow.map = this.mats.shade.map = this.glowTex;
     this.sky = new HemisphereLight(); this.sun = new DirectionalLight(); this.fill = new AmbientLight();
     this.sun.position.set(-7, 14, 9); this.scene.add(this.sky, this.sun, this.fill);
@@ -85,7 +87,7 @@ export class World {
     this.ray = new Raycaster(); this.hit = new Vector3();
     this.listen();
     this.size = new ResizeObserver(() => this.resize()); this.size.observe(host); this.resize();
-    fontsReady().then(() => { if (this.dead) return; for (const b of this.bots.values()) b.text = ''; for (const s of this.signs.values()) s.text = ''; this.paint(); this.need(); });
+    fontsReady().then(() => { if (this.dead) return; this.boardText = ''; for (const b of this.bots.values()) b.text = ''; for (const s of this.signs.values()) s.text = ''; this.paint(); this.need(); });
   }
 
   // ---- what it shows ----------------------------------------------------------
@@ -113,7 +115,7 @@ export class World {
     m.wall.map = this.wallTex; m.wall.emissiveMap = this.wallTex; m.wall.emissive = new Color(1, 1, 1); m.wall.emissiveIntensity = dark ? 0.55 : 0.35; m.wall.color.setScalar(dark ? 0.55 : 0.6);
     m.floor.map = this.floorTex; m.mark.map = this.markTex;
     for (const k of ['wall', 'floor', 'mark']) m[k].needsUpdate = true;
-    for (const b of this.bots.values()) b.text = ''; for (const s of this.signs.values()) s.text = '';
+    this.boardText = ''; for (const b of this.bots.values()) b.text = ''; for (const s of this.signs.values()) s.text = '';
     if (this.geo) this.build();
     this.paint(); this.need();
   }
@@ -160,6 +162,27 @@ export class World {
     const fx = (was.w - geo.w) / 2, fz = (was.d - geo.d) / 2;
     for (const w of this.bots.values()) if (w.path && w.path.out) { w.x += fx; w.z += fz; w.hall += fz; }
   }
+  // The wall display (paintBoard), or null for a bare wall.
+  setBoard(board) {
+    this.board = board; if (this.boardMesh) this.boardMesh.visible = !!board;
+    this.boardTag.hidden = !board; this.boardTag.textContent = board ? 'Today ' + board.today : '';
+    this.paint(); this.need();
+  }
+  // Up to the wall display, in whichever view is on. False: there is none.
+  visitBoard() {
+    if (!this.board || !this.geo) return false;
+    const x = this.lobbyX, z = -this.geo.d / 2, i = this.insets; this.selected = null;
+    const far = (fov, free) => BOARD.w * 0.6 / (Math.tan(fov * Math.PI / 360) * free / this.h); // where all of it fits beside the panels
+    if (this.view === 'walk') { this.unlock(); this.go({ x, y: EYE, z: z + Math.max(2.3, Math.min(this.geo.d - 0.5, far(62, this.w))), yaw: 0, pitch: 0.02 }, true); }
+    else { this.touched = true; this.orbit = { x, z, yaw: 0, pitch: 0.3, dist: Math.max(6.4, far(42, this.w - i.l - i.r)) }; this.go(this.fromOrbit(), true); }
+    return true;
+  }
+  overBoard(px, py) {
+    if (!this.board || !this.geo || this.view !== 'overview') return false;
+    this.ray.setFromCamera(new Vector2(px * 2 - 1, 1 - py * 2), this.camera);
+    const z = -this.geo.d / 2, top = this.pose.y > 7 ? 1.3 : 0; // its label belongs to it
+    return !!this.ray.ray.intersectBox(new Box3(new Vector3(this.lobbyX - BOARD.w / 2, BOARD.y - BOARD.h / 2, z), new Vector3(this.lobbyX + BOARD.w / 2, BOARD.y + BOARD.h / 2 + top, z + 0.1)), this.hit);
+  }
   clear() { for (const b of Array.from(this.bots.values())) this.drop(b); this.selected = null; this.first = true; this.need(); }
   drop(b) { this.scene.remove(b.mesh); b.mat.dispose(); b.tex.dispose(); this.bots.delete(b.id); }
 
@@ -169,6 +192,7 @@ export class World {
       if (!s || b.text === text) continue;
       b.text = text; paintDesk(b.tex, s, this.pal);
     }
+    if (this.board && this.boardText !== JSON.stringify(this.board)) { this.boardText = JSON.stringify(this.board); paintBoard(this.boardTex, this.board, this.pal); }
     for (const [key, s] of this.signs) {
       const n = (this.names && this.names.get(key)) || { name: '', note: '', waiting: false }, text = JSON.stringify(n);
       if (s.text === text) continue;
@@ -196,6 +220,9 @@ export class World {
     for (let z = -d / 2 + 2; z < d / 2; z += 3.4) bars.push(new PlaneGeometry(w - 3, 0.09).rotateX(Math.PI / 2).translate(0, WALL.h - 0.01, z));
     add(mergeGeometries(bars), m.bar);
     add(new PlaneGeometry(1.5, 1.5).rotateY(Math.PI / 2).translate(-w / 2 + 0.04, 1.75, clamp(0, -d / 2 + 2, d / 2 - 2)), m.mark);
+
+    // the wall display, by the entrance
+    this.boardMesh = add(new PlaneGeometry(BOARD.w, BOARD.h).translate(-w / 2 + lobby / 2, BOARD.y, -d / 2 + 0.05), m.board); this.boardMesh.visible = !!this.board;
 
     const carpet = [], glass = [], rail = [], plain = [];
     const slab = (x, z, a, b, y) => new PlaneGeometry(a, b).rotateX(-Math.PI / 2).translate(x, y, z);
@@ -308,15 +335,17 @@ export class World {
   }
   placeTags() {
     const c = this.camera, v = this.v1 || (this.v1 = new Vector3());
+    if (this.board) { v.set(this.lobbyX, BOARD.y + BOARD.h / 2, -this.geo.d / 2).project(c); this.boardTag.style.transform = this.tagAt(v); }
     for (const s of this.signs.values()) {
       const far = v.copy(s.at).distanceTo(c.position), px = this.h / (2 * Math.tan(c.fov * Math.PI / 360) * far); // one metre there
       v.copy(s.at).project(c);
       const room = s.w * px - 6; // too narrow for names: only the rooms that wait keep theirs
       s.tag.style.display = v.z < 1 && (room > 48 || s.tag.className) ? '' : 'none';
       s.tag.style.maxWidth = Math.max(56, room).toFixed(0) + 'px';
-      s.tag.style.transform = `translate(${((v.x + 1) / 2 * this.w).toFixed(1)}px, ${((1 - v.y) / 2 * this.h).toFixed(1)}px) translate(-50%, -100%)`;
+      s.tag.style.transform = this.tagAt(v);
     }
   }
+  tagAt(v) { return `translate(${((v.x + 1) / 2 * this.w).toFixed(1)}px, ${((1 - v.y) / 2 * this.h).toFixed(1)}px) translate(-50%, -100%)`; }
   // Out of the seat, past the desk, into the hall. k: 0 at the seat … 1 gone.
   walkway(b, k) {
     const c = Math.cos(b.yaw), s = Math.sin(b.yaw), sx = b.x + SEAT.x * c + SEAT.z * s, sz = b.z - SEAT.x * s + SEAT.z * c;
@@ -491,7 +520,7 @@ export class World {
     add(c, 'pointermove', (e) => {
       if (locked()) { if (!this.tween) this.turnBy(e.movementX, e.movementY, 0.0022); return; }
       const was = pts.get(e.pointerId);
-      if (!was) { if (e.pointerType === 'mouse') this.hover(this.under(...where(e))); return; }
+      if (!was) { if (e.pointerType === 'mouse') { const at = where(e), id = this.under(...at); this.hover(id); if (!id) c.style.cursor = this.overBoard(...at) ? 'pointer' : ''; } return; }
       const dx = e.clientX - was[0], dy = e.clientY - was[1];
       pts.set(e.pointerId, [e.clientX, e.clientY]); drag += Math.abs(dx) + Math.abs(dy);
       if (drag < 5 || this.tween || !this.geo) return;
@@ -512,7 +541,7 @@ export class World {
       const mine = pts.delete(e.pointerId); pinch = null;
       if (!mine || e.type === 'pointercancel' || drag >= 5 || held) return;
       const id = this.under(...where(e));
-      if (id) this.on.pick(id); else if (this.view === 'walk' && e.pointerType === 'mouse') this.lock();
+      if (id) this.on.pick(id); else if (this.overBoard(...where(e))) this.on.board(); else if (this.view === 'walk' && e.pointerType === 'mouse') this.lock();
     };
     add(document, 'keydown', () => { delete c.dataset.mouse; }, true);
     add(c, 'pointerup', up); add(c, 'pointercancel', up);
@@ -541,7 +570,7 @@ export class World {
     this.owned.forEach((o) => o.dispose());
     for (const p of Object.values(this.pools)) p.dispose(); this.robots.dispose(); this.screenGeo.dispose();
     for (const m of Object.values(this.mats)) if (m) m.dispose();
-    for (const t of [this.wallTex, this.floorTex, this.markTex, this.glowTex]) t.dispose();
+    for (const t of [this.wallTex, this.floorTex, this.markTex, this.glowTex, this.boardTex]) t.dispose();
     this.gl.dispose(); this.gl.forceContextLoss(); this.canvas.remove(); this.tagBox.remove();
   }
 }

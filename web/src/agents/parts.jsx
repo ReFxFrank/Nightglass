@@ -87,7 +87,7 @@ export function SafeQuestion({ names }) {
               <Btn size="sm" variant="primary" autoFocus onClick={() => names.answer(false)}>Keep hidden</Btn>
             </span>
           )}>
-            <span id={id}>Show real project and file names in every Agents window, OBS included?</span>
+            <span id={id}>Show real project and file names in every Agents window, also one you stream? Only the view for OBS stays neutral.</span>
           </WarnBar>
         </div>
       ) : null}

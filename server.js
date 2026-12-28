@@ -12495,21 +12495,24 @@ function agentRow(s, t, title, set) {
     detail: set.detail && !safe ? { command: call ? call.command : null, reply: t ? t.reply : null } : null,
   };
 }
-let agentsMemo = { at: 0, key: '', payload: null };
+const agentsMemo = new Map(); // settings → { at, payload }
 let agentsDetailWas = false;
-function resetAgents() { agentTails.clear(); agentListers.clear(); agentKept.clear(); agentDropJobs(); agentDeepening.clear(); agentsMemo = { at: 0, key: '', payload: null }; }
-function agentsPayload() {
-  const set = agentsSettings();
+function resetAgents() { agentTails.clear(); agentListers.clear(); agentKept.clear(); agentDropJobs(); agentDeepening.clear(); agentsMemo.clear(); }
+// forceSafe (?safe=1, the view for OBS): neutral names whatever the settings
+// say, and never a command or reply.
+function agentsPayload(forceSafe) {
+  const cfg = agentsSettings(), set = forceSafe ? { enabled: cfg.enabled, streamSafe: true, detail: false } : cfg;
   const base = { ok: true, version: PULSE_VERSION, enabled: set.enabled, streamSafe: set.streamSafe, detail: set.detail };
   if (!set.enabled) {
-    if (agentTails.size || agentsMemo.payload) resetAgents(); // off: nothing is kept
+    if (agentTails.size || agentsMemo.size) resetAgents(); // off: nothing is kept
     agentRegistered.clear();
     return Object.assign(base, { now: Date.now(), complete: true, counts: null, agents: [] });
   }
   const now = Date.now();
   const key = set.streamSafe + ':' + set.detail;
-  if (agentsMemo.payload && agentsMemo.key === key && now >= agentsMemo.at && now - agentsMemo.at < AGENTS_MEMO_MS) return agentsMemo.payload;
-  if (agentsDetailWas !== set.detail) { resetAgents(); agentsDetailWas = set.detail; } // what was (not) kept no longer fits
+  const memo = agentsMemo.get(key);
+  if (memo && now >= memo.at && now - memo.at < AGENTS_MEMO_MS) return memo.payload;
+  if (agentsDetailWas !== cfg.detail) { resetAgents(); agentsDetailWas = cfg.detail; } // what was (not) kept no longer fits
   const conv = Object.create(null), tails = new Map(); // tails: sid -> reader of its newest main file
   const reg = claudeLiveRegistry(now, AGENTS_MEMO_MS);
   const found = agentFiles(now, reg), files = found.files;
@@ -12518,8 +12521,8 @@ function agentsPayload() {
   const t0 = performance.now(), pending = new Set();
   for (const [f, x] of files) {
     if (!agentTails.has(f) && performance.now() - t0 > AGENT_OPEN_MS) { if (!x.side) pending.add(path.basename(f, '.jsonl')); continue; }
-    const t = agentTail(f, x.kind, x.side, x.st, set.detail);
-    if (t) agentDeepen(f, t, set.detail);
+    const t = agentTail(f, x.kind, x.side, x.st, cfg.detail);
+    if (t) agentDeepen(f, t, cfg.detail);
     const c = t && agentTailConv(t);
     if (!c) continue;
     foldConv(conv, c);
@@ -12537,7 +12540,7 @@ function agentsPayload() {
   const payload = Object.assign(base, {
     now, complete: found.complete && !pending.size && !agentDeepening.size, counts: agentCounts(agents), agents, currency: slimCurrency(currencyForPayload()),
   });
-  agentsMemo = { at: now, key, payload };
+  agentsMemo.set(key, { at: now, payload });
   return payload;
 }
 // The states the Agents list shows. When the last Claude session closes, its
@@ -15533,7 +15536,7 @@ function startServer(port, host, opts) {
       if (route === '/api/agents') {
         // Every live session (see AGENTS). Not in PHONE_API_ROUTES.
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-        res.end(JSON.stringify(agentsPayload()));
+        res.end(JSON.stringify(agentsPayload(new URLSearchParams(parsed.query || '').get('safe') === '1')));
         return;
       }
       if (route === '/api/agents/settings') {

@@ -89,9 +89,21 @@ waiting on you. Stream-safe can also be switched on that page.
 
 **The Agent Office** (`#office`, opened from the Agents page) shows the same sessions as a 3D
 office, with a room for each project. It needs a browser with WebGL; without it the page says so
-and links back to Agents. Press **?** there for the keys. It has no settings in `config.json`.
-The browser keeps two things: whether you turned its small movements off, and, until the tab is
-closed, who sits where (shortened ids only, no names).
+and links back to Agents. Its settings and keys are behind the button at the end of its bar, or **?**:
+
+- **Small movements:** typing and raised hands. On.
+- **Sound:** a quiet tone when an agent starts waiting on you, as long as the office is open, also
+  in a tab in the background (browsers slow those down, so it can come up to a minute late). Off.
+  After a reload the page needs one click or key press before it may make a sound.
+- **Wall display:** today's spend, and your Claude 5-hour, Claude weekly and Codex weekly limits
+  where those are known. On, and always bare while Stream-safe is on.
+- **View for OBS:** a link to `#office-stream` for a browser source. It shows the office alone,
+  always dark, always with neutral names whatever Stream-safe is set to, and never the wall display.
+  If the picture stands still or is missing, turn on browser source hardware acceleration in OBS
+  (Settings, Advanced).
+
+None of these are in `config.json`: the browser keeps the switches, and, until the tab is closed,
+who sits where (shortened ids only, no names).
 
 ### Discord Rich Presence
 

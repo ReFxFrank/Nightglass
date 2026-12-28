@@ -340,6 +340,10 @@ async function start() {
   ok(lab((await agents()).agents) === l1, 'I: the same labels after switching it off and on');
   sum = await req('/api/summary');
   ok(sum.j.agents.streamSafe === true && !/alpha|sess-/.test(JSON.stringify(sum.j.agents)), 'I: the summary\'s agents block has no names either');
+  // the view for OBS asks with ?safe=1: neutral whatever the settings say
+  await set({ streamSafe: false, detail: true }); const open1 = await req("/api/agents"); r = await req('/api/agents?safe=1');
+  ok(r.j.streamSafe === true && r.j.detail === false && r.j.agents.length === 8 && !real.test(r.text) && r.j.agents.every((x) => x.detail === null) && lab(r.j.agents) === l1, 'I: ?safe=1: neutral names with every setting open, the same labels', (real.exec(r.text) || [])[0]);
+  const after = await req('/api/agents'); ok(real.test(open1.text) && real.test(after.text) && after.j.streamSafe === false && after.j.agents.some((x) => x.detail && x.detail.command), 'I: and the ordinary answer beside it is untouched');
   await set({ streamSafe: false, detail: false });
   r = await req('/api/agents'); ok(!planted.test(r.text) && r.j.agents.every((x) => x.detail === null), 'H: off again: commands and replies are gone at once');
 
@@ -624,7 +628,8 @@ try {
   page.setDefaultTimeout(15000); page.on('pageerror', (e) => errs.push(e.message));
   page.on('request', (r) => got.push(r.url()));
   // everything painted on a canvas, every picture drawn, and whether it can be seen
-  await page.addInitScript(() => {
+  await ctx.addInitScript(() => {
+    window.notes = 0; const osc = BaseAudioContext.prototype.createOscillator; BaseAudioContext.prototype.createOscillator = function () { window.notes++; return osc.call(this); };
     try { if (!localStorage.getItem('pulse-graphics')) localStorage.setItem('pulse-graphics', 'rich'); } catch (_) { /* about:blank */ }
     const log = window.log = [], text = CanvasRenderingContext2D.prototype.fillText, clear = WebGL2RenderingContext.prototype.clear;
     CanvasRenderingContext2D.prototype.fillText = function (t, ...r) { log.push('paint ' + t); return text.call(this, t, ...r); };
@@ -648,7 +653,7 @@ try {
   const calm = await pics(2000); ok(calm > 4 && calm <= 28, 'nobody at the controls: small movements only, about 12 pictures a second', calm);
   const hide = (h) => page.evaluate((v) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => v }); document.dispatchEvent(new Event('visibilitychange')); }, h);
   await hide(true); const off = await pics(1200); await hide(false); ok(off === 0, 'a hidden tab draws nothing', off);
-  await page.waitForFunction(() => !document.querySelector('.of-stage.veiled')); await page.getByRole('button', { name: 'Keys and movement' }).click();
+  await page.waitForFunction(() => !document.querySelector('.of-stage.veiled')); await page.getByRole('button', { name: 'Settings and keys' }).click();
   await page.getByRole('switch', { name: 'Small movements' }).click(); await page.waitForTimeout(400); const still = await pics(1500);
   ok(still <= 1, 'small movements off: it draws only when something changes', still); await page.keyboard.press('Escape');
   // keys
@@ -666,6 +671,16 @@ try {
   await page.goto(B + '#office'); const row = page.locator('.of-row').nth(1); await row.focus(); await page.keyboard.press('Enter'); await page.waitForSelector('.of-focus'); await page.waitForTimeout(200);
   const inPanel = await page.evaluate(() => document.activeElement.classList.contains('of-focus')); await page.keyboard.press('Escape');
   ok(inPanel && await row.evaluate((el) => el === document.activeElement), 'from the list: Enter moves to the panel, Escape back to the same row');
+  // the extras: the wall display and the tone
+  const tag = page.locator('.of-tags b'), sw = (name) => page.getByRole('switch', { name }), gear = page.getByRole('button', { name: 'Settings and keys' });
+  await page.waitForFunction(() => window.log.includes('paint Today')); ok(/^Today <?\$\d/.test(await tag.textContent()) && got.filter((u) => /statusline/.test(u)).length <= 4, 'the wall shows what today cost', await tag.textContent());
+  await page.waitForTimeout(800); await page.locator('.of-stage canvas').focus(); await page.keyboard.press('b'); await page.waitForTimeout(1000); const near = await page.locator('.of-tags').isHidden(); await page.keyboard.press('o'); await page.waitForTimeout(1000);
+  ok(near && await tag.isVisible(), 'B goes up to it, O back to the whole office');
+  await gear.click(); await sw('Wall display').click(); const bareWall = await tag.isHidden(); await page.reload(); await page.waitForSelector('.of-tags span'); await page.waitForTimeout(600);
+  ok(bareWall && await tag.isHidden(), 'the wall can be left bare, and stays so over a reload'); await gear.click(); await sw('Wall display').click(); await tag.waitFor();
+  await page.waitForTimeout(300); ok(await page.evaluate(() => window.notes) === 0, 'no sound until it is turned on'); await sw('Sound').click(); await page.waitForFunction(() => window.notes === 2).catch(() => {}); ok(await page.evaluate(() => window.notes) === 2, 'turning the sound on plays it once');
+  people[2].set('waiting'); await page.waitForFunction(() => document.querySelectorAll('.of-row.waiting').length === 2); await page.waitForTimeout(500); const heard = await page.evaluate(() => window.notes); await page.waitForTimeout(3500);
+  ok(heard === 4 && await page.evaluate(() => window.notes) === 4, 'one tone when an agent starts waiting, none for those that still wait', heard); people[2].set('idle'); await page.waitForFunction(() => document.querySelectorAll('.of-row.waiting').length === 1); await page.keyboard.press('Escape');
   // stream-safe: from the click on, no real name is painted, and the picture is
   // only seen again once it was drawn with the new names
   await page.waitForTimeout(800); await page.evaluate(() => { window.log.length = 0; window.first = null; const s = document.querySelector('.of-stage'); let gone = false;
@@ -676,6 +691,7 @@ try {
   await page.waitForTimeout(300); go(); await page.waitForFunction(() => window.first); await page.waitForTimeout(1700);
   const first = await page.evaluate(() => window.first); t = await painted();
   ok(!REAL.test(t) && first.includes('paint Project A') && first.includes('paint Project B') && first[first.length - 1] === 'draw', 'and comes back with neutral names only', first);
+  ok(await tag.isHidden() && !(await tag.textContent()), 'and with a bare wall');
   ok(!REAL.test(await page.evaluate(() => document.title + document.body.outerHTML)), 'and no real name is left on the page');
   const box = () => page.evaluate(() => sessionStorage.getItem('pulse-office-plan')); ok(!/client|Project/.test(await box()), 'the saved seats hold no names', await box());
   // a hidden tab keeps asking in this mode, and still draws nothing
@@ -704,9 +720,32 @@ try {
   ok(red <= 1, 'reduced motion: a still picture', red);
   // somebody leaves while names are shown: the desk they leave has none on it
   await page.emulateMedia({ reducedMotion: 'no-preference' });   await fetch(B + 'api/agents/settings', { method: 'POST', headers: { 'X-Pulse': '1', 'Content-Type': 'application/json' }, body: '{"streamSafe":false}' }); await page.waitForFunction(() => /secret-client/.test(document.querySelector('.of-tags').textContent)); await page.waitForTimeout(2500);
+  // the view for OBS, with real names in the other window all the while
+  const obs = await ctx.newPage(), asked = []; obs.on('pageerror', (e) => errs.push(e.message)); obs.on('request', (r) => asked.push(r.url())); await obs.emulateMedia({ colorScheme: 'light' });
+  const seenObs = () => obs.evaluate(() => window.log.join('\n') + document.title + document.body.outerHTML);
+  await obs.goto(B + '#office-stream'); await obs.waitForSelector('.of-tags span'); await obs.waitForTimeout(500); t = await seenObs();
+  ok(/paint Agent \d/.test(t) && /paint Project [A-Z]/.test(t) && !REAL.test(t) && await obs.locator('.office button, .office a, .office header').count() === 0, 'the view for OBS: the office alone, with neutral names', [(REAL.exec(t) || [])[0], t.split('\n').filter((x) => /paint/.test(x)).slice(0, 14)]);
+  for (const safe of [true, false]) { await fetch(B + 'api/agents/settings', { method: 'POST', headers: { 'X-Pulse': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ streamSafe: safe }) }); await obs.waitForTimeout(1800); }
+  ok(!REAL.test(await seenObs()) && /secret-client/.test(await page.locator('.of-tags').textContent()), 'and it stays that way when Stream-safe is switched');
+  const api = asked.filter((u) => /\/api\//.test(u)); ok(api.length > 2 && api.every((u) => u.endsWith('/api/agents?safe=1')), 'it only ever asks for neutral names, and never for the spend', api.filter((u) => !u.endsWith('safe=1')));
+  await obs.route((u) => u.search === '?safe=1', async (r) => r.fulfill({ json: await (await fetch(B + 'api/agents')).json() })); await obs.evaluate(() => { window.log.length = 0; }); await obs.reload(); await obs.waitForTimeout(1500);
+  ok(!REAL.test(await seenObs()) && await obs.locator('canvas').count() === 0, 'an answer with real names in it is not shown at all');
+  const dark = await obs.evaluate(() => document.documentElement.dataset.theme); await obs.unrouteAll(); await obs.reload(); await obs.waitForSelector('.of-tags span'); await obs.waitForTimeout(400);
+  for (const k of ['Escape', 'Enter', 'b', 'v', 'n', '?']) await obs.keyboard.press(k); await obs.mouse.click(400, 300); await obs.waitForTimeout(1800); t = await seenObs();
+  ok(dark === 'dark' && await obs.evaluate(() => location.hash) === '#office-stream' && !REAL.test(t) && !t.includes('$'), 'always dark, and no key or click leads from it to the real names or the spend');
+  await obs.evaluate(() => { location.hash = '#agents'; }); await obs.waitForFunction(() => document.documentElement.dataset.theme !== 'dark'); await obs.close();
   await page.evaluate(() => { window.log.length = 0; const c = CanvasRenderingContext2D.prototype, f = c.fillRect; window.wiped = 0; c.fillRect = function (...a) { if (this.canvas.width === 768) window.wiped++; return f.apply(this, a); }; });
   people[0].end(); await page.waitForFunction(() => document.querySelectorAll('.of-row').length === 0, null, { timeout: 9000 }); await page.waitForTimeout(150);
   ok(await page.evaluate(() => window.wiped > 0) && !REAL.test(await painted()), 'an agent on its way out: its nameplate and monitor go blank at once', await painted());
+  await page.getByText('Nobody is in').waitFor(); await page.waitForTimeout(1500); await gear.click(); ok(await page.getByRole('button', { name: 'Copy link' }).isVisible() && await sw('Sound').isVisible(), 'the settings can be reached with nobody in'); await page.keyboard.press('Escape');
+  // an answer that isn't complete yet: somebody it adds later may have waited for long
+  const fake = (id, state) => ({ id, shortId: id, provider: 'claude', project: null, worktree: null, title: null, state, since: null, turnSince: null, lastActivity: Date.now(), action: null, subagents: 0, usage: null, detail: null });
+  let ans = { complete: false, agents: [fake('a1', 'working')] }; await page.route((u) => u.pathname === '/api/agents', (r) => r.fulfill({ json: { ok: true, enabled: true, streamSafe: false, detail: false, now: Date.now(), counts: null, currency: null, ...ans } }));
+  await page.reload(); await page.waitForSelector('.of-row'); await page.locator('h1').click(); ans = { complete: false, agents: [fake('a1', 'working'), fake('a2', 'waiting')] }; await page.waitForSelector('.of-row.waiting'); ans = { ...ans, complete: true }; await page.waitForTimeout(2000);
+  const early = await page.evaluate(() => window.notes); ans = { complete: true, agents: [fake('a1', 'waiting'), fake('a2', 'waiting')] }; await page.waitForFunction(() => document.querySelectorAll('.of-row.waiting').length === 2); await page.waitForTimeout(500);
+  ok(early === 0 && await page.evaluate(() => window.notes) === 2, 'no tone for one found late, one for the next that starts to wait', early);
+  await page.waitForTimeout(3200); ans = { enabled: false, complete: true, agents: [] }; await page.getByText('Agents is off').waitFor(); ans = { complete: true, agents: [fake('a1', 'waiting'), fake('a2', 'waiting')] }; await page.waitForFunction(() => document.querySelectorAll('.of-row.waiting').length === 2); await page.waitForTimeout(500);
+  ok(await page.evaluate(() => window.notes) === 2, 'nor for those who already wait when Agents is turned on'); await page.unrouteAll();
   ok(errs.length === 0, 'no page errors', errs);
   await br.close(); br = await launch(['--disable-3d-apis']); const bare = await (await br.newContext()).newPage(); await bare.goto(B + '#office');
   ok(await bare.getByText('This browser can’t draw the office').waitFor({ timeout: 9000 }).then(() => true, () => false) && await bare.getByRole('link', { name: 'Open Agents' }).count() === 1, 'no WebGL: said plainly, with a link to Agents');

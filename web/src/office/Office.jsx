@@ -3,33 +3,40 @@
 // The page is plain HTML around one canvas (world.js): the list, the panel for a
 // chosen agent, the keys. Everything the office shows is also in the list, and
 // the Agents page has it without any 3D. Loaded only when opened.
+//   OfficeStream is #office-stream, for OBS: the picture alone, always with
+//   neutral names and without the wall display, whatever the settings say.
 //   Names: the canvas is hidden, not just redrawn, whenever the names on it may
 //   no longer be shown (useAgents.js, veil), and redrawn before it comes back.
 // =============================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BP, BRAND, applyGraphicsMode, clockTime, effectiveLite, readGraphicsMode, useMedia, useTheme } from '../lib.js';
+import { BP, BRAND, applyGraphicsMode, applyTheme, effectiveLite, readGraphicsMode, readTheme, useMedia, useTheme } from '../lib.js';
 import { Badge, Btn, IconBtn, Seg, Sheet, Switch, cx } from '../ui.jsx';
 import { Icon, Wordmark } from '../icons.jsx';
 import { useAgents } from '../agents/useAgents.js';
 import { agentHeading, agentTime, countStates, headline, screenText, shortDur, stateWord } from '../agents/model.js';
 import { AgentCard, LateBar, STATE_ICON, SafeQuestion, SafeSwitch, Whole, gate, lower, useSafe } from '../agents/parts.jsx';
+import { chime, useChime, useWall } from './extras.js';
 import { roomKey } from './plan.js';
 import { World } from './world.js';
 
 const TITLE = 'Agent Office';
-const STILL_KEY = 'pulse-office-still';
-const readStill = () => { try { return localStorage.getItem(STILL_KEY) === '1'; } catch (_) { return false; } };
+const STILL_KEY = 'pulse-office-still', SOUND_KEY = 'pulse-office-sound', WALL_KEY = 'pulse-office-wall';
+const read = (key) => { try { return localStorage.getItem(key); } catch (_) { return null; } };
+const write = (key, on) => { try { localStorage.setItem(key, on ? '1' : '0'); } catch (_) { /* for this tab only */ } };
+const useStill = (mode, paused) => { const calm = useMedia('(prefers-reduced-motion: reduce)'), lite = effectiveLite(mode); return { lite, fixed: lite || calm, still: lite || calm || paused }; };
+const useMode = () => useState(() => { const m = readGraphicsMode(); applyGraphicsMode(m); return m; })[0]; // before the first paint
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight', 'Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract']);
 const PAGE_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown']);
 
 export default function Office() {
-  const [mode] = useState(() => { const m = readGraphicsMode(); applyGraphicsMode(m); return m; }); // before the first paint
+  const mode = useMode();
   const theme = useTheme();
   const live = useAgents();
   const { data, places, ready, late, at, now, error, veil } = live;
   const names = useSafe(live);
-  const small = useMedia(BP.md), calm = useMedia('(prefers-reduced-motion: reduce)');
-  const [paused, setPaused] = useState(readStill);
+  const small = useMedia(BP.md);
+  const [paused, setPaused] = useState(() => read(STILL_KEY) === '1');
+  const [sound, setSound] = useState(() => read(SOUND_KEY) === '1'), [wall, setWall] = useState(() => read(WALL_KEY) !== '0');
   const [view, setView] = useState('overview');
   const [picked, setPicked] = useState(null);
   const [aimed, setAimed] = useState(null);
@@ -39,14 +46,16 @@ export default function Office() {
   const [more, setMore] = useState(false); // the command and reply, where those are on
   const [gl, setGl] = useState('ok'); // ok | none | lost
   const world = useRef(null), panel = useRef(null), from = useRef(null), helpBtn = useRef(null);
-  const lite = effectiveLite(mode), still = lite || calm || paused;
+  const { lite, fixed, still } = useStill(mode, paused);
   const agents = useMemo(() => (places || []).map((p) => p.agent), [places]);
   const n = countStates(places || []);
   const waiting = late ? 0 : n.waiting;
   const queue = late ? [] : agents.filter((a) => a.state === 'waiting');
   const agent = agents.find((a) => a.id === picked) || null;
   const whole = gate(live, () => names.save({ enabled: true }));
-  const listed = list[view], wide = !small && listed;
+  useChime(sound, data && !data.enabled ? false : ready && !late ? queue.map((a) => a.id) : null, !!data && data.complete);
+  const board = useWall(wall && !!data && data.enabled && !names.safe && gl === 'ok');
+  const listed = list[view], wide = !small && listed && agents.length > 0;
   const seen = late ? `Last seen: ${lower(headline(n))}` : headline(n);
   const sheetOpen = small && sheet && !whole && gl === 'ok';
   // The button that was pressed is gone afterwards: its opposite gets the keyboard.
@@ -79,6 +88,7 @@ export default function Office() {
   const change = (v) => { setView(v); if (world.current) world.current.setView(v); };
   const drawn = (s) => { setGl(s); if (s !== 'ok') { setPicked(null); setHelp(false); setSheet(false); } };
   const closeHelp = () => { setHelp(false); if (helpBtn.current) helpBtn.current.focus(); };
+  const toBoard = () => { if (world.current && world.current.visitBoard()) setPicked(null); };
   const home = () => { setPicked(null); if (world.current) world.current.home(); };
 
   // The keyboard, wherever it is on the page, except in a control that uses the key.
@@ -99,6 +109,7 @@ export default function Office() {
     if (e.code === 'KeyN') next(free ? null : el);
     else if (e.code === 'KeyV') change(view === 'walk' ? 'overview' : 'walk');
     else if (e.code === 'KeyO' || (free && e.code === 'Home')) home();
+    else if (e.code === 'KeyB') toBoard();
     else if (e.key === '?') setHelp((h) => !h);
     else if (free && e.key === 'Enter' && aimed) { w.unlock(); go(aimed); }
   };
@@ -136,9 +147,9 @@ export default function Office() {
             </Whole>
           </div>
         ) : data && data.enabled && !live.blocked ? (
-          <Stage world={world} agents={agents} ready={ready} hidden={!ready || veil} late={late} now={now} still={still} theme={theme.effective} safe={names.safe}
+          <Stage world={world} agents={agents} ready={ready} hidden={!ready || veil} late={late} now={now} still={still} theme={theme.effective} safe={names.safe} board={late || names.safe ? null : board}
             insets={{ l: wide ? 300 : 0, r: agent && !small ? 392 : 0, t: 8, b: small && agent ? 300 : 64 }}
-            onPick={go} onAim={setAimed} onView={setView} onLocked={setMouse} onGl={drawn} />
+            onPick={go} onBoard={toBoard} onAim={setAimed} onView={setView} onLocked={setMouse} onGl={drawn} />
         ) : null}
         {whole ? <div className="of-whole">{whole}</div> : gl === 'ok' ? (
           <>
@@ -167,8 +178,8 @@ export default function Office() {
               </section>
             ) : null}
             {mouse ? <span className="of-cross" aria-hidden="true" /> : null}
-            {agents.length ? (
-              <div className="of-bar">
+            <div className="of-bar">
+              {agents.length ? (<>
                 {small ? <Btn icon="list" onClick={() => setSheet(true)}>{n.total}<span className="sr"> agents, show the list</span></Btn> : null}
                 <Btn icon="hand" className={cx(waiting > 0 && 'of-wait')} disabled={!waiting} onClick={(e) => next(e.currentTarget)} title="Next waiting (N)">
                   {waiting ? <>{waiting}<span className="of-w"> waiting</span></> : late ? 'Waiting' : small ? 'None' : 'Nobody waiting'}
@@ -176,10 +187,22 @@ export default function Office() {
                 <Seg label="View" value={view} onChange={(v) => { change(v); if (world.current) world.current.canvas.focus({ preventScroll: true }); }} options={[{ value: 'overview', label: 'Overview', title: 'Overview (V)' }, { value: 'walk', label: 'Walk', title: 'Walk (V)' }]} />
                 {small ? null : <span className="of-hint hint">{mouse ? (aimed ? 'Click to open this desk · Esc frees the mouse' : 'WASD to walk · Esc frees the mouse')
                   : view === 'walk' ? (aimed ? 'Enter opens this desk · Esc for the overview' : 'WASD or arrows to walk · click to look with the mouse') : 'Drag to turn · wheel to zoom · click a desk'}</span>}
-                <IconBtn ref={helpBtn} icon="info" label="Keys and movement" aria-expanded={help} onClick={() => setHelp((h) => !h)} />
-              </div>
+              </>) : null}
+              <IconBtn ref={helpBtn} icon="info" label="Settings and keys" aria-expanded={help} onClick={() => setHelp((h) => !h)} />
+            </div>
+            {help ? (
+              <Settings onClose={closeHelp}>
+                <Option title="Small movements" on={!fixed && !paused} disabled={fixed} onChange={(on) => { setPaused(!on); write(STILL_KEY, !on); }}>
+                  {fixed ? (lite ? 'Off: graphics are set to Lite, or there is no graphics card to draw with.' : 'Off: your system asks for reduced motion.') : 'Typing, raised hands. They stop while this tab is hidden.'}
+                </Option>
+                <Option title="Sound" on={sound} onChange={(on) => { setSound(on); write(SOUND_KEY, on); if (on) chime(); }}>
+                  A quiet tone when an agent starts waiting on you, while the office is open. After a reload it needs one click on the page first.
+                </Option>
+                <Option title="Wall display" on={wall} onChange={(on) => { setWall(on); write(WALL_KEY, on); }}>
+                  Today’s spend and your main limits, on the wall by the entrance. Never while Stream-safe is on.
+                </Option>
+              </Settings>
             ) : null}
-            {help ? <Help still={still} fixed={lite || calm} paused={paused} lite={lite} onPause={(p) => { setPaused(p); try { localStorage.setItem(STILL_KEY, p ? '1' : '0'); } catch (_) { /* for this tab only */ } }} onClose={closeHelp} /> : null}
             <Sheet open={sheetOpen} onClose={() => setSheet(false)} title="Agents in the office">{directory}</Sheet>
           </>
         ) : null}
@@ -191,14 +214,14 @@ export default function Office() {
 
 // The canvas. It lives as long as this component: closing the office, turning
 // Agents off or losing the graphics card gives everything back.
-function Stage({ world, agents, ready, hidden, late, now, still, theme, safe, insets, onPick, onAim, onView, onLocked, onGl }) {
+function Stage({ world, agents, ready, hidden, late, now, still, theme, safe, board, insets, onPick, onBoard, onAim, onView, onLocked, onGl }) {
   const host = useRef(null), on = useRef(null);
-  on.current = { onPick, onAim, onView, onLocked, onGl };
+  on.current = { onPick, onBoard, onAim, onView, onLocked, onGl };
   useLayoutEffect(() => {
     let w;
     try {
       w = world.current = new World(host.current, {
-        pick: (id) => on.current.onPick(id), hover: () => {}, aim: (id) => on.current.onAim(id), view: (v) => on.current.onView(v),
+        pick: (id) => on.current.onPick(id), board: () => on.current.onBoard(), hover: () => {}, aim: (id) => on.current.onAim(id), view: (v) => on.current.onView(v),
         locked: (l) => on.current.onLocked(l), lost: () => on.current.onGl('lost'),
       }, { still, insets });
     } catch (_) { onGl('none'); return undefined; }
@@ -213,6 +236,10 @@ function Stage({ world, agents, ready, hidden, late, now, still, theme, safe, in
   useLayoutEffect(() => { if (world.current) world.current.setStill(still); }, [still]); // eslint-disable-line react-hooks/exhaustive-deps
   const { l, r, t, b } = insets;
   useLayoutEffect(() => { if (world.current) world.current.setInsets({ l, r, t, b }); }, [l, r, t, b]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Before the names below: both are in place when the canvas is seen again.
+  const wall = board ? JSON.stringify(board) : null;
+  useLayoutEffect(() => { if (world.current) world.current.setBoard(wall && JSON.parse(wall)); }, [wall]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Whatever the office shows, as one string: it is touched only when that changes.
   const shown = useMemo(() => {
@@ -265,17 +292,65 @@ function Directory({ places, picked, now, veil, onPick }) {
 }
 
 const KEYS = [
-  ['N', 'Go to the next waiting agent'], ['V', 'Overview or walk'], ['O', 'The whole office'], ['W A S D', 'Move, Shift to go faster'], ['Q E', 'Turn'],
+  ['N', 'Go to the next waiting agent'], ['V', 'Overview or walk'], ['O', 'The whole office'], ['B', 'The wall display'], ['W A S D', 'Move, Shift to go faster'], ['Q E', 'Turn'],
   ['+ −', 'Zoom the overview'], ['Arrows', 'Move, or turn while walking'], ['Enter', 'Open the desk in front of you'], ['Esc', 'One step back, and out in the end'],
 ];
-function Help({ fixed, paused, lite, onPause, onClose }) {
+function Settings({ children, onClose }) {
+  const [copied, setCopied] = useState(false), url = window.location.origin + '/#office-stream';
+  // No clipboard on a plain http address other than this PC's own.
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch (_) { window.prompt('Copy this link', url); }
+  };
   return (
-    <section className="of-help panel" aria-label="Keys and movement">
-      <header><h2>Keys and movement</h2><IconBtn icon="close" size="sm" variant="ghost" label="Close" onClick={onClose} /></header>
+    <section className="of-help panel" aria-label="Settings and keys">
+      <header><h2>Settings</h2><IconBtn icon="close" size="sm" variant="ghost" label="Close" onClick={onClose} /></header>
+      {children}
+      <div className="of-opt"><span><b>View for OBS</b><span className="hint">The office alone, as a browser source. Names are always neutral there.</span></span>
+        <Btn size="sm" icon={copied ? 'check' : 'copy'} onClick={copy}>{copied ? 'Copied' : 'Copy link'}</Btn></div>
+      <h3>Keys</h3>
       <dl>{KEYS.map(([k, what]) => <div key={k}><dt>{k}</dt><dd>{what}</dd></div>)}</dl>
-      <label className="of-still"><span><b>Small movements</b>
-        <span className="hint">{fixed ? (lite ? 'Off: graphics are set to Lite, or there is no graphics card to draw with.' : 'Off: your system asks for reduced motion.') : 'Typing, raised hands. They stop while this tab is hidden.'}</span></span>
-        <Switch checked={!fixed && !paused} disabled={fixed} onChange={(on) => onPause(!on)} label="Small movements" /></label>
     </section>
+  );
+}
+function Option({ title, on, disabled, onChange, children }) {
+  return (
+    <label className="of-opt"><span><b>{title}</b><span className="hint">{children}</span></span>
+      <Switch checked={on} disabled={disabled} onChange={onChange} label={title} /></label>
+  );
+}
+
+// The view for OBS. Always the overview, always dark, and back by itself when the
+// graphics card was lost. No key and no link leads from here to the office: there
+// the real names are, and this page may be live (OBS passes keys on).
+export function OfficeStream() {
+  const mode = useMode(), live = useAgents(true), { places, ready, late, now, veil } = live;
+  useState(() => document.documentElement.setAttribute('data-theme', 'dark')); // before the picture is painted
+  const { still } = useStill(mode, false);
+  const agents = useMemo(() => (places || []).map((p) => p.agent), [places]);
+  const [gl, setGl] = useState('ok'), world = useRef(null), none = useRef(() => {}).current;
+  const whole = gate(live, () => live.set({ enabled: true }).catch(() => {}));
+  useEffect(() => { document.title = TITLE + ' — ' + BRAND; }, []);
+  const had = useRef(false); // it has drawn before: a browser may refuse WebGL for minutes after a reset
+  useEffect(() => {
+    if (gl === 'lost') had.current = true;
+    if (gl === 'ok' || !had.current) return undefined;
+    const t = setTimeout(() => setGl('ok'), gl === 'lost' ? 5000 : 20000);
+    return () => clearTimeout(t);
+  }, [gl]);
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', 'dark');
+    return () => applyTheme(readTheme());
+  }, []);
+  return (
+    <div className="office"><main className="of-main">
+      <h1 className="sr">{TITLE}</h1>
+      {live.data && live.data.enabled && !live.blocked && gl === 'ok' ? (
+        <Stage world={world} agents={agents} ready={ready} hidden={!ready || veil} late={late} now={now} still={still} theme="dark" safe board={null}
+          insets={{ l: 0, r: 0, t: 8, b: 8 }} onPick={none} onBoard={none} onAim={none} onView={none} onLocked={none} onGl={setGl} />
+      ) : null}
+      {gl === 'none' && !had.current ? <div className="of-whole"><Whole icon="office" title="This browser can’t draw the office">In OBS, turn on browser source hardware acceleration under Settings, Advanced.</Whole></div>
+        : whole ? <div className="of-whole">{whole}</div>
+          : gl === 'ok' && !agents.length ? <div className="of-empty panel"><b>{live.data.complete ? 'Nobody is in' : 'Looking for live agents…'}</b></div> : null}
+    </main></div>
   );
 }

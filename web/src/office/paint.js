@@ -6,7 +6,7 @@
 import { CanvasTexture, Color, LinearFilter, LinearMipmapLinearFilter, RepeatWrapping, SRGBColorSpace } from 'three';
 
 const NAMES = ['bg', 'rail', 'panel', 'panel-2', 'panel-3', 'line', 'line-2', 'text', 'text-2', 'text-3', 'text-4', 'accent', 'accent-hi',
-  'accent-soft', 'accent-line', 'good', 'good-soft', 'warn', 'warn-soft', 'warn-line', 'brand-ring', 'brand-point', 'brand-lens'];
+  'accent-soft', 'accent-line', 'good', 'good-soft', 'warn', 'warn-soft', 'warn-line', 'crit', 'brand-ring', 'brand-point', 'brand-lens'];
 
 // { css: name → the token as written, c: name → Color, mix(a, b, t), dark }
 export function readPalette() {
@@ -117,6 +117,24 @@ export function paintSign(tex, name, note, waiting, p) {
     const x = g.measureText(t).width + h * 0.3;
     g.font = `500 ${h * 0.27}px ${MONO}`; g.fillStyle = waiting ? p.css.warn : p.css['text-3']; g.fillText(note, x, h * 0.7);
   }
+}
+
+// ---- the wall display: today's spend and the limits ------------------------------
+export const BOARD = { w: 2.9, h: 2.9 * 600 / 1040, px: [1040, 600], y: 1.7 };
+// b = { today, rows: [{ label, pct, tone: '' | 'warn' | 'crit' }] }
+export function paintBoard(tex, b, p) {
+  const g = pen(tex), { width: w, height: h } = tex.image, c = p.css, pad = 56, n = Math.min(3, b.rows.length);
+  g.fillStyle = c.panel; g.fillRect(0, 0, w, h); g.strokeStyle = c['line-2']; g.lineWidth = 8; g.strokeRect(4, 4, w - 8, h - 8);
+  const y = n ? 0 : 110;
+  g.fillStyle = c['text-2']; g.font = `500 40px ${SANS}`; g.fillText('Today', pad, 92 + y);
+  g.fillStyle = c.text; g.font = `600 ${n ? 138 : 170}px ${DISPLAY}`; g.fillText(fit(g, b.today, w - pad * 2), pad - 4, 226 + y * 1.3);
+  const step = 104, top = h - 50 - (n - 1) * step;
+  b.rows.slice(0, n).forEach((r, i) => {
+    const at = top + i * step, tone = r.tone ? c[r.tone] : c['text-2'], bar = w - pad * 2;
+    g.font = `500 36px ${SANS}`; g.fillStyle = c['text-2']; g.fillText(r.label, pad, at - 26);
+    g.font = `500 38px ${MONO}`; g.fillStyle = r.tone ? tone : c.text; g.textAlign = 'right'; g.fillText(r.pct + '%', w - pad, at - 26); g.textAlign = 'left';
+    for (let k = 0; k < 20; k++) { g.fillStyle = (k + 0.5) * 5 <= r.pct ? tone : c['panel-3']; g.fillRect(pad + k * bar / 20, at - 10, bar / 20 - 6, 16); }
+  });
 }
 
 // ---- the window wall: 8 m of it, repeated around the building -------------------

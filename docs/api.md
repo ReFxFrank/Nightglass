@@ -67,6 +67,8 @@ clock), `complete` (false for the first moments, while the log folders are still
 Anything not known is `null`, never a guess. With `streamSafe` on, `project` and `title` are
 neutral labels ("Project A", "Agent 3"), `shortId`, `worktree`, `detail` and the action's `tool`
 and `file` are null, and `label` names only the kind of work ("Editing a file").
+`/api/agents?safe=1` always answers like that, whatever the settings are, with `streamSafe` true
+and `detail` false. The office's view for OBS uses it.
 
 ### The summary payload
 

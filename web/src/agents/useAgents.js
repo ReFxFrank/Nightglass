@@ -23,7 +23,8 @@ const HIDDEN_LATE_MS = 130000;
 const VEIL_MS = 10000;
 const EMPTY = { data: null, map: null, at: 0, skew: 0, error: null, blocked: false, veil: false };
 
-export function useAgents() {
+// alwaysSafe: ask for neutral names whatever the setting is (the view for OBS).
+export function useAgents(alwaysSafe = false) {
   const [s, setS] = useState(EMPTY);
   const gen = useRef(0); // answers asked for before a settings change don't count
   const kick = useRef(() => {});
@@ -41,12 +42,13 @@ export function useAgents() {
       const mine = gen.current, asked = Date.now(), my = ctl = new AbortController();
       const limit = setTimeout(() => my.abort(), LIMIT_MS);
       try {
-        const r = await fetch('/api/agents', { cache: 'no-store', signal: my.signal });
+        const r = await fetch(alwaysSafe ? '/api/agents?safe=1' : '/api/agents', { cache: 'no-store', signal: my.signal });
         if (r.status === 401) { window.location.reload(); return; } // a phone's pairing ended
         if (r.status === 403) { done = true; if (alive) setS({ ...EMPTY, blocked: true }); return; }
         if (!r.ok) throw new Error('HTTP ' + r.status);
         const data = await r.json();
         if (!data || !Array.isArray(data.agents)) throw new Error('unexpected answer');
+        if (alwaysSafe && data.enabled && data.streamSafe !== true) throw new Error('this version can’t hide names'); // never show it
         if (!alive || mine !== gen.current) return;
         setDisplayCurrency(data.currency);
         setS((cur) => ({
@@ -79,7 +81,7 @@ export function useAgents() {
     } catch (_) { /* no channel: the next poll brings it */ }
     poll();
     return () => { alive = false; clearTimeout(timer); if (bus) bus.close(); document.removeEventListener('visibilitychange', seen); };
-  }, []);
+  }, [alwaysSafe]);
 
   const set = useCallback(async (patch) => {
     gen.current++;

@@ -52,10 +52,12 @@ settings change that:
   labels and turns commands and replies off. The server does it, so a real name never reaches
   the page. Models, times and spend stay visible, and the rest of the dashboard is not masked.
 
-The **Agent Office** draws the same answer in 3D and knows nothing more than the Agents page. Its
-code comes with Nightglass and is served from your own PC; it loads no fonts, models or pictures from
+The **Agent Office** draws the same answer in 3D. About your agents it knows nothing more than the
+Agents page; only its wall display asks for more: today's spend and your limits, from this PC's own
+server, and neither asked for nor shown while Stream-safe is on. Its code comes with Nightglass and is served from your own PC; it loads no fonts, models or pictures from
 anywhere. When Stream-safe is switched on, the picture is hidden at once and comes back only after it
-has been redrawn with neutral names.
+has been redrawn with neutral names. The **view for OBS** (`#office-stream`) asks for neutral names on its
+own, so it never receives a real one or the wall display's figures, whatever the settings are.
 
 `/api/agents` is never answered to a phone.
 

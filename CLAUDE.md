@@ -197,7 +197,7 @@ can see and breaks that handoff:
   `--stop`/`--summary` or updater did), now a JSON 404. Every other route
   stays frozen.
 - Mutex names `PulseTray<port>` and `PulseStrip_SingleInstance`.
-- localStorage keys `pulse-office-still`, `pulse-graphics`, `pulse-alerted`, `pulse-source-filter`,
+- localStorage keys `pulse-office-still`, `pulse-office-sound`, `pulse-office-wall`, `pulse-graphics`, `pulse-alerted`, `pulse-source-filter`,
   `pulse-period`, `pulse-theme` (+ the new `pulse-home-notice` and
   `pulse-dismissed-notices`, same prefix).
 - `BURNGLASS_*` and `PULSE_*` env vars (permanent aliases; `NIGHTGLASS_*` wins,
@@ -444,6 +444,15 @@ means the ICON rail.)
   people all move together is re-keyed. NAMES are painted on textures: `.of-stage.veiled` hides
   the canvas in the same render that blanks the rows, and `show` + `now` redraw it before it can be
   seen. `World.dispose` must give the WebGL context back (`forceContextLoss`).
+  EXTRAS (owner's choice, 2026-12; `extras.js` + the settings panel, switches in localStorage):
+  **wall display** (`useWall` → `paintBoard`, key B, default on): polls `/api/statusline` once a
+  minute while visible — never `/api/summary` — and is null with Stream-safe on or a late answer.
+  **Sound** (`useChime`, default off): two WebAudio notes for an id that did not wait before, also in
+  a hidden tab; the AudioContext is suspended between tones and only made after a click or key.
+  **View for OBS** (`#office-stream` = `OfficeStream`): polls `/api/agents?safe=1`
+  (`agentsPayload(true)`: neutral whatever the config says), refuses an answer that isn't
+  `streamSafe`, always dark, no controls, NEVER spend, and NO key or link to `#office` (OBS passes keys on: Escape once
+  led there, real names and all). Phones get neither page (owner: phone off).
 - Brand in copy: `BRAND` only (never a literal product name; `FORMER_BRAND`
   exists solely for rename copy); paths via `homePath(data, sub)` (from
   `payload.home` — NEVER a literal `~/.pulse`/`~/.burnglass`); exe FILE
