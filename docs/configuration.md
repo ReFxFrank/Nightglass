@@ -75,6 +75,14 @@ See [Limits, alerts and budgets](limits-and-budgets.md) for how each one behaves
 | --- | --- | --- |
 | `customSources` | none | Your own JSONL usage logs, as an array of `{ "name", "path", "label" }`. See [Custom sources](custom-sources.md). |
 
+### Agents (experimental)
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `agents` | off | `true` = list every live agent session on its own (what `/api/agents` answers). See [the API page](api.md#agents). |
+| `agentsStreamSafe` | off | `true` = neutral labels instead of project names, titles, file and tool names, for every window on this PC at once. The server applies it, so a real name never reaches a page that may be on a stream. |
+| `agentsDetail` | off | `true` = also show the running command and the latest reply, cut short, and hidden where a password or key may be in them. Kept in memory only. Stream-safe wins over it. |
+
 ### Discord Rich Presence
 
 See [Discord Rich Presence](discord.md).

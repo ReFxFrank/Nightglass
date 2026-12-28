@@ -37,6 +37,23 @@ opted in and amounts in US dollars, it makes no network calls at all.
 - The other agents' logs (Gemini CLI, Antigravity, Continue, Cline, Roo Code) and your
   custom-source files.
 
+With **Agents** on (experimental, off by default), Nightglass follows your live sessions'
+logs closely enough to say what each one is doing. By default it keeps and shows a kind of
+work and at most a file's name: "Editing server.js", "Running a command". Folder paths,
+commands, prompts, questions and replies are read past and never kept, shown or logged. Two
+settings change that:
+
+- **Commands and replies** (off by default) also shows the running command and the latest
+  reply, cut short. At any sign of a password or key, a command shrinks to its program's name
+  and a reply ends before that paragraph; addresses and strings that look like keys are hidden
+  everywhere. That is a safety net, not a guarantee, so leave it off if others can see your screen.
+  They stay in memory and are never written to disk or the log.
+- **Stream-safe** replaces project names, titles, file names and tool names with neutral
+  labels and turns commands and replies off. The server does it, so a real name never reaches
+  the page.
+
+`/api/agents` is never answered to a phone.
+
 Nightglass never writes, moves or deletes anything in those places. The status-line and
 effort-hook setup commands only **print** a snippet for you to paste. With **Keep the
 Claude login fresh** on (opt-in), Nightglass *runs Claude Code’s own CLI* when the saved

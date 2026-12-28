@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Agents (experimental, off by default): every live session on its own.** `GET /api/agents`
+  lists each Claude Code, Codex and Antigravity session with its project, state, what it is
+  doing ("Editing server.js"), model, effort, helpers and spend, the ones waiting on you first.
+  It reads only what is appended to the live logs, so it can be asked every second.
+- **Stream-safe:** one setting swaps project names, titles, file names and tool names for
+  neutral labels in every window at once.
+
 ## v3.1.0 — 1D and 3D periods
 
 - **1D and 3D in the period selector.** 1D is today since midnight, drawn by the hour, with the

@@ -18,6 +18,7 @@ added), so companions from Burnglass 2.x and Pulse 1.x keep working with a Night
 | `/api/health` | GET | `{ ok, version, pid, brand }` (`brand` is `Nightglass`; older servers answer without it: 2.x Burnglass and 1.x Pulse send only `ok`, `version`, `pid`). |
 | `/api/summary` | GET | The full payload: every period and breakdown plus server state. `?sources=a,b` scopes it to those sources. |
 | `/api/statusline` | GET | A slim, memoized feed for `--statusline`, the tray and Nightglass Strip. Additive: `block.noLimit` and `meters.claudeNoFiveHour` (the account has no 5-hour limit). |
+| `/api/agents` | GET | Every live agent session on its own ([below](#agents)). Off until you turn on **Agents**; never answered to a phone. |
 | `/api/logs` | GET | `{ lines }`: recent server log lines (the log view in **System**). |
 | `/api/export` | GET | A download of the dashboard's data (below). |
 
@@ -38,6 +39,35 @@ added), so companions from Burnglass 2.x and Pulse 1.x keep working with a Night
 The dashboard's **Export** menu (in **Spend**) builds these links for the period and
 sources you have selected.
 
+### Agents
+
+`/api/agents` (experimental, off by default) lists the live Claude Code, Codex and Antigravity
+sessions, those waiting on you first. It is made to be polled every second or two: it reads
+only the end of each live log, then what is appended, and never builds the summary.
+
+Top level: `enabled`, `streamSafe` and `detail` (the three settings), `now` (this PC's
+clock), `complete` (false for the first moments, while the log folders are still being listed), `counts` `{total, waiting, working, thinking, idle}`, `currency` (as in
+`/api/statusline`) and `agents[]`. While Agents is off, `counts` is null and `agents` empty.
+
+| Field of an agent | What it holds |
+| --- | --- |
+| `id`, `shortId` | A stable id (a hash of the session id) and the first 8 characters of the session id. |
+| `provider` | `claude`, `codex` or `antigravity`. |
+| `project`, `worktree` | `{id, name}` of the folder the session started in, name only. A Claude Code worktree counts as its repository, with its own name in `worktree`. |
+| `title` | The Claude Desktop title, or null. Never the first prompt. |
+| `state`, `source` | `waiting`, `working`, `thinking` or `idle`, read from Claude Code's own live-session file (`claude-status`) or the log (`transcript`). The same states as `agentState`. |
+| `since`, `turnSince`, `lastActivity` | When this state and the current turn began, and the last sign of life (ms). |
+| `waitingFor` | `question`, `plan` or `permission` while waiting. Codex logs its questions but not its approval requests, so a pending approval reads as `working`; Antigravity only shows running or idle. |
+| `model`, `effort`, `ultracode` | As recorded in the log. |
+| `action` | `{kind, tool, file, label, more}` of the running tool call: `label` is ready to show ("Editing server.js", "Running a command"), `file` a base name, `more` the number of other calls running beside it. |
+| `subagents` | Helpers running now. |
+| `usage` | `{cost, tokens, asOf}` from the last time the summary was built (USD), or null. |
+| `detail` | Null unless `detail` is on: `{command, reply}`, redacted and cut short. |
+
+Anything not known is `null`, never a guess. With `streamSafe` on, `project` and `title` are
+neutral labels ("Project A", "Agent 3"), `shortId`, `worktree`, `detail` and the action's `tool`
+and `file` are null, and `label` names only the kind of work ("Editing a file").
+
 ### The summary payload
 
 Among the top-level fields of `/api/summary`:
@@ -54,6 +84,7 @@ Among the top-level fields of `/api/summary`:
 | `budget`, `planValue` | The budget goal and plan value. Their amounts are USD; `currency` and `amount` give the target or price as you entered it. `planValue.fastCredits30` and `months[].fastCredits` are the Claude fast-mode part of the spend (USD, days still in the logs), which a Claude subscription pays from usage credits. `planValue.accounts[]` (2.7.1) = one row per Claude account, `{key, configured, cost, currency, amount, desktop, spend30, multiplier, months[]{key, spend, multiplier, partial?, elapsedFraction?}}`: that account's share of `byAccount` (plus `_desktop` when `desktop`) against its own plan cost; empty with account tracking off. |
 | `currency` | How to **show** money: `code`, `rate` (units per 1 USD), `prefix` (the text before a number, e.g. `€` or `CHF `), `digits`, `source` (`usd`, `ecb` or `manual`), `asOf`, `status` (`ok`, `pending` or `unavailable`) and `requested`. Every other amount in the payload stays **US dollars**; `/api/statusline` carries `{code, rate, prefix, digits}` (null for USD). |
 | `agentState`, `activeNow` | What Claude or Codex is doing right now. |
+| `agents` | The Agents settings `{enabled, streamSafe, detail}` and `counts` (null while off): how many live sessions are in each state. No names. Null on a phone. |
 | `allSources`, `sourceMeta`, `sourceFilter` | Every source seen, custom-source labels, and the applied filter. |
 | `meshy`, `discord`, `tray`, `strip`, `startup` | Integration state (`meshy.hasKey`, never the key). `discord.images.defaults` is what an empty image slot shows right now, and `discord.festive` = `{enabled, active, season, from: "12-01", to: "01-06"}` (3.0.3): `enabled` is the Holiday art setting, `season` whether the calendar window is on at this moment (local time), and `active` whether holiday art is actually in force (setting on, season on, live-state art on, and a release build). With `discordShowState: false` the presence stays static, so `active` is false and `images.defaults` are the static keys. |
 | `anthropicApi` | Anthropic API usage: `supported` (false, with a `reason`, while the data folder is the old `~/.pulse`), `enabled`, `hasKey`, `keyLooksAdmin`, `includeClaudeCode`, `status` (`disabled`, `missing-key`, `idle`, `ok`, `stale`, `error`, `expired` or `unavailable`), `fetchedAt`, `lastGoodAt`, `dataRefreshedAt`, `billedThrough` (billed figures cover hours before this), `estimatedFrom` / `estimatedTo` (the estimated hours), `error`, `estimateError` (with Anthropic's own reason where a refused read came with one), `excluded` (what was left out over the last 30 days, `{cost, tokens, requests}` each: `billed.claudeCode`, `billed.unattributed`, `billed.excludedKeys`, `estimate.claudeCodeKey`, `estimate.noKey`, `estimate.unknownKey`, `estimate.excludedKeys`; plus `excludedKeyCount`, the number of keys in `anthropicApiExcludeKeys`), `gap` (`{from, to}`: hours neither billed nor estimated yet, or null), `billedUnavailable` (the analytics API answered 400 — e.g. an organization with HIPAA readiness — so no billed figures will come) and `days`. Never the key. The usage itself is the source `anthropic-api` in `periods`, `totals` and the exports; `planValue.apiExcluded30` is its 30-day spend, which plan value leaves out. |
@@ -90,6 +121,7 @@ header (a DNS-rebinding guard).
 | `/api/discord/enable` · `/api/discord/disable` | Turn Discord Rich Presence on or off. |
 | `/api/discord/images` | JSON body with any of `claude`, `claudeWorking`, `claudeThinking`, `claudeWaiting`, `codex`, `idle`. Only the slots present change; an empty value restores the built-in art. One invalid value rejects the whole request. |
 | `/api/discord/festive` | JSON body `{ "enabled": true\|false }` (3.0.3): the Holiday art setting (config `discordFestive`; `true` = festive built-in art Dec 1 to Jan 6, `false` = never). Anything but a boolean → 400. The write is checked by reading `config.json` back: when it didn't stick the answer is 500 and nothing changes. Republishes the presence at once. Loopback only (not available to an edit-enabled phone). Answers with `discord`. |
+| `/api/agents/settings` | JSON body with any of `enabled`, `streamSafe`, `detail`, each `true` or `false` (config `agents`, `agentsStreamSafe`, `agentsDetail`). Anything else → 400. The write is checked by reading `config.json` back: when it didn't stick the answer is 500 and nothing changes. Not available to a phone. Reply `{ok, agents}`. |
 | `/api/meshy/enable` · `/api/meshy/disable` | Turn Meshy credits on or off. Enable takes an optional JSON body `{ "key": "…" }`; an empty key clears it. |
 | `/api/anthropic-api/enable` · `/api/anthropic-api/disable` · `/api/anthropic-api/key` | Turn Anthropic API usage on or off, or only set the key. Enable and key take a JSON body `{ "key": "…" }` (required for `key`; an empty key clears it); a key that doesn't start with `sk-ant-admin` is stored but answered with a `warning`. Disable deletes the stored hourly usage rows and keeps the key (days already sealed into the history archive stay); the key can be removed (`key` with an empty key) while the source is off, without a request to Anthropic. A changed key deletes the rows too. Every write is checked by reading `config.json` back: when it didn't stick (read-only, or locked by antivirus or OneDrive) the answer is 500 with the reason — a disable still stops the source until the server restarts, and a key that couldn't be removed is not used again until then. Enable and key answer 409 while the data folder is the old `~/.pulse`. |
 | `/api/budget/set?amount=…&period=month\|week[&currency=EUR]` | Set the budget; `amount` of 0 or less clears it. `currency` is what `amount` is in (default USD); a currency with no rate yet answers 400. |

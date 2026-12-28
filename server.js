@@ -2270,6 +2270,29 @@ function claudeConvStep(rec, open, st) {
   }
   return null;
 }
+// The state above for a whole file: applied record by record, by parseFile and
+// by the Agents view's incremental reader alike.
+function newClaudeConv() { return { open: new Map(), st: { caveat: false }, kind: null, ts: 0, sid: '', sideTs: 0 }; }
+function claudeConvApply(rec, cs) {
+  const t = Date.parse(rec.timestamp);
+  if (!isFinite(t)) return null;
+  if (rec.isSidechain === true) {
+    if (t > cs.sideTs) cs.sideTs = t;
+    if (!cs.sid && typeof rec.sessionId === 'string') cs.sid = rec.sessionId;
+    return null;
+  }
+  const k = claudeConvStep(rec, cs.open, cs.st);
+  if (k) {
+    cs.kind = k; cs.ts = t;
+    if (typeof rec.sessionId === 'string' && rec.sessionId) cs.sid = rec.sessionId;
+  }
+  return k;
+}
+function claudeConvOf(cs) {
+  return cs.sid && (cs.kind || cs.sideTs)
+    ? { provider: 'claude', sessionId: cs.sid, kind: cs.kind, ts: cs.ts, open: Array.from(cs.open.values()), sideTs: cs.sideTs }
+    : null;
+}
 
 // Reasoning-effort level names Claude Code accepts for `/effort` (ultracode is
 // handled separately — workflow orchestration on top of a level, shown as ULTRA).
@@ -2658,9 +2681,7 @@ function parseFile(filePath) {
   const ultracodeSessions = []; // sessions whose prompts invoked ultracode
   const effortEvents = [];      // time-stamped /effort changes parsed from the transcript
   // Where the MAIN thread stopped (see claudeConvStep) + newest subagent line.
-  const openTools = new Map();
-  const convSt = { caveat: false };
-  let convKind = null, convTs = 0, convSid = '', sideTs = 0;
+  const cs = newClaudeConv();
   const desktopLogins = [];     // [{at, key}] — see noteDesktopAccounts
 
   for (const line of lines) {
@@ -2684,21 +2705,7 @@ function parseFile(filePath) {
       continue;
     }
 
-    if (rec.type === 'user' || rec.type === 'assistant' || rec.type === 'system') {
-      const t = Date.parse(rec.timestamp);
-      if (isFinite(t)) {
-        if (rec.isSidechain === true) {
-          if (t > sideTs) sideTs = t;
-          if (!convSid && typeof rec.sessionId === 'string') convSid = rec.sessionId;
-        } else {
-          const k = claudeConvStep(rec, openTools, convSt);
-          if (k) {
-            convKind = k; convTs = t;
-            if (typeof rec.sessionId === 'string' && rec.sessionId) convSid = rec.sessionId;
-          }
-        }
-      }
-    }
+    if (rec.type === 'user' || rec.type === 'assistant' || rec.type === 'system') claudeConvApply(rec, cs);
 
     // Each user record is either a real prompt or a local-command invocation
     // (`/effort`, `/model`, …, plus their <local-command-stdout> echoes).
@@ -2801,10 +2808,7 @@ function parseFile(filePath) {
       for (const a of iterationEntries(e, marks[i])) expanded.push(a);
     });
   }
-  const conv = convSid && (convKind || sideTs)
-    ? { provider: 'claude', sessionId: convSid, kind: convKind, ts: convTs, open: Array.from(openTools.values()), sideTs }
-    : null;
-  return { entries: expanded, sessionMeta, ultracodeSessions, effortEvents, conv, desktopLogins };
+  return { entries: expanded, sessionMeta, ultracodeSessions, effortEvents, conv: claudeConvOf(cs), desktopLogins };
 }
 
 // ---------------------------------------------------------------------------
@@ -2915,6 +2919,26 @@ function readCodexZst(f) {
     }
     return undefined;
   }
+}
+
+// Who a rollout belongs to, from its first session_meta (see parseCodexFile).
+function codexIdentity(p) {
+  const so = p.source && typeof p.source === 'object' ? p.source : null;
+  const src = so ? so.subagent : null;
+  const isGuardian = !!((so && (so.internal === 'guardian' || (src && typeof src === 'object' && src.other === 'guardian')))
+    || p.thread_source === 'guardian_review');
+  const isSub = !!(src || (so && so.internal) || p.parent_thread_id || p.thread_source === 'subagent' || isGuardian);
+  const parentId = p.parent_thread_id || (src && src.thread_spawn && src.thread_spawn.parent_thread_id) || '';
+  const sid = p.session_id || p.id || '';
+  return { sid, groupSid: p.session_id || (isSub && parentId) || sid, isSub, isGuardian };
+}
+// Its live state. A subagent rollout only ever signals "the session's helpers
+// are busy".
+function codexConvOf(kind, ts, open, isSub, sessionId) {
+  if (!kind) return null;
+  if (!isSub) return { provider: 'codex', sessionId, kind, ts, open: Array.from(open.values()), sideTs: 0, subActiveTs: 0 };
+  const subActiveTs = kind === 'prompt' || kind === 'tool_use' || kind === 'tool_result' ? ts : 0;
+  return { provider: 'codex', sessionId, kind: null, ts: 0, open: [], sideTs: ts, subActiveTs };
 }
 
 const CODEX_EMPTY_PARSE = () => ({ entries: [], sessionMeta: {}, ultracodeSessions: [], effortEvents: [], codexRateSnapshot: null, conv: null });
@@ -3076,7 +3100,7 @@ function parseCodexFile(filePath) {
       metaSeen = true;
       ownId = typeof p.id === 'string' ? p.id : '';
       if (p.forked_from_id) forked = true;
-      sid = p.session_id || p.id || sid;
+      sid = codexIdentity(p).sid;
       // Subagent rollouts (spawn_agent threads, the auto-reviewer, /review,
       // memory consolidation): source {subagent: …} / {internal: …} and/or
       // parent_thread_id. Current Codex already gives them the ROOT's
@@ -3088,13 +3112,7 @@ function parseCodexFile(filePath) {
       // which also carries the ms timestamp and this thread's own cumulative
       // total; sessionMeta merges first-fill and subagents never set the
       // title, so the root's own prompt wins.
-      const so = p.source && typeof p.source === 'object' ? p.source : null;
-      const src = so ? so.subagent : null;
-      isGuardian = !!((so && (so.internal === 'guardian' || (src && typeof src === 'object' && src.other === 'guardian')))
-        || p.thread_source === 'guardian_review');
-      isSub = !!(src || (so && so.internal) || p.parent_thread_id || p.thread_source === 'subagent' || isGuardian);
-      const parentId = p.parent_thread_id || (src && src.thread_spawn && src.thread_spawn.parent_thread_id) || '';
-      groupSid = p.session_id || (isSub && parentId) || sid;
+      ({ isGuardian, isSub, groupSid } = codexIdentity(p));
       project = p.cwd || project;
       cliVersion = typeof p.cli_version === 'string' ? versionNum(p.cli_version) : 0;
       if (typeof p.model_provider === 'string' && p.model_provider) providerId = p.model_provider.toLowerCase();
@@ -3261,12 +3279,7 @@ function parseCodexFile(filePath) {
   const own = isGuardian && recEntries.length ? recEntries
     : boundaryAt > 0 ? entries.slice(boundaryAt) : entries;
   const convSid = groupSid || sid || base;
-  // A subagent rollout only ever signals "the session's helpers are busy".
-  const subActiveTs = isSub && (convKind === 'prompt' || convKind === 'tool_use' || convKind === 'tool_result') ? convTs : 0;
-  const conv = convKind
-    ? (isSub ? { provider: 'codex', sessionId: convSid, kind: null, ts: 0, open: [], sideTs: convTs, subActiveTs }
-      : { provider: 'codex', sessionId: convSid, kind: convKind, ts: convTs, open: Array.from(openCalls.values()), sideTs: 0, subActiveTs: 0 })
-    : null;
+  const conv = codexConvOf(convKind, convTs, openCalls, isSub, convSid);
   let rate = null;
   if (rateWins || rateLatest || ratePlan || rateCredits) {
     const wts = rateWins ? Object.values(rateWins).map((x) => x.ts) : [];
@@ -3829,12 +3842,13 @@ function antigravitySummaries() {
     for (const r of sqliteTable(sqliteOpen(f), 'conversation_summaries') || []) {
       if (typeof r.conversation_id !== 'string') continue;
       const ws = String(r.workspace_uris || '').split(/[,\n]/)[0].trim();
-      let project = '';
+      let project = '', folder = '';
+      try { folder = ws ? decodeURIComponent(new URL(ws).pathname).replace(/^\/(?=[A-Za-z]:)/, '') : ''; } catch (_) { folder = ws; }
       try { project = ws ? decodeURIComponent(path.basename(new URL(ws).pathname)) : ''; } catch (_) { project = path.basename(ws); }
       map.set(r.conversation_id, {
         status: String(r.status || ''),
         ts: Date.parse(String(r.last_modified_time || '').replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1')),
-        project,
+        project, folder,
       });
     }
   } catch (_) { return antigravitySummaryMemo.map; } // mid-write: keep the last good read
@@ -4106,6 +4120,29 @@ function codexMetersFromSnapshot(snap, now = Date.now()) {
 // Walk all files; reuse cached parse when mtime is unchanged. Returns the merged
 // (globally deduped) entry list plus a merged sessionId->meta map. Logs a
 // one-line "parsed X, skipped Y (cached)" so the mtime cache is observable.
+// One file's live state into the per-session map: the newest main-thread end
+// state across the session's files, and its subagents' newest activity.
+function foldConv(conv, c) {
+  if (!c || !c.sessionId) return;
+  const cur = conv[c.sessionId] || (conv[c.sessionId] = { provider: c.provider, kind: null, ts: 0, open: [], sideTs: 0, sideFiles: [], subFiles: [] });
+  if (c.kind && c.ts >= cur.ts) { cur.kind = c.kind; cur.ts = c.ts; cur.open = c.open; cur.provider = c.provider; }
+  if (c.sideTs > cur.sideTs) cur.sideTs = c.sideTs;
+  if (!c.kind && c.sideTs > 0) cur.sideFiles.push(c.sideTs);
+  if (c.subActiveTs > 0) cur.subFiles.push(c.subActiveTs);
+}
+function applyAntigravityStatus(conv) {
+  const summaries = antigravitySummaries();
+  for (const sid in conv) {
+    const c = conv[sid];
+    const sm = c.provider === 'antigravity' ? summaries.get(sid) : null;
+    if (!sm) continue;
+    const running = sm.status === 'CASCADE_RUN_STATUS_RUNNING';
+    c.kind = running ? 'tool_use' : 'reply';
+    c.open = running ? ['antigravity'] : [];
+    if (Number.isFinite(sm.ts) && sm.ts > c.ts) c.ts = sm.ts;
+  }
+}
+
 function parseAll() {
   const walkT0 = Date.now();
   const claudeFiles = claudeTranscriptFiles();
@@ -4246,13 +4283,7 @@ function parseAll() {
   const desktopLogins = [];
   for (const { entries, sessionMeta: sm, ultracodeSessions: us, effortEvents: ev, codexRateSnapshot: rs, conv: c, desktopLogins: dl } of fileCache.values()) {
     if (dl) for (const d of dl) desktopLogins.push(d);
-    if (c && c.sessionId) {
-      const cur = conv[c.sessionId] || (conv[c.sessionId] = { provider: c.provider, kind: null, ts: 0, open: [], sideTs: 0, sideFiles: [], subFiles: [] });
-      if (c.kind && c.ts >= cur.ts) { cur.kind = c.kind; cur.ts = c.ts; cur.open = c.open; cur.provider = c.provider; }
-      if (c.sideTs > cur.sideTs) cur.sideTs = c.sideTs;
-      if (!c.kind && c.sideTs > 0) cur.sideFiles.push(c.sideTs);
-      if (c.subActiveTs > 0) cur.subFiles.push(c.subActiveTs);
-    }
+    foldConv(conv, c);
     for (const e of entries) {
       const prevIdx = globalSeen.get(e.key);
       if (prevIdx !== undefined) {
@@ -4286,18 +4317,7 @@ function parseAll() {
   // without the conversation's own database changing — so the cached parse's
   // status is refreshed here on every cycle (the summaries read is memoized
   // on that file's size + mtime).
-  if (antigravityFiles.length) {
-    const summaries = antigravitySummaries();
-    for (const sid in conv) {
-      const c = conv[sid];
-      const sm = c.provider === 'antigravity' ? summaries.get(sid) : null;
-      if (!sm) continue;
-      const running = sm.status === 'CASCADE_RUN_STATUS_RUNNING';
-      c.kind = running ? 'tool_use' : 'reply';
-      c.open = running ? ['antigravity'] : [];
-      if (Number.isFinite(sm.ts) && sm.ts > c.ts) c.ts = sm.ts;
-    }
-  }
+  if (antigravityFiles.length) applyAntigravityStatus(conv);
 
   noteDesktopAccounts(desktopLogins, merged);
 
@@ -5707,7 +5727,13 @@ function buildSummary(sourceFilter, opts) {
   }
   payload.sourceFilter = appliedFilter;
   // What the agent is doing right now (not source-scoped: it's live state).
-  payload.agentState = computeAgentState(conv, now);
+  const live = liveSessionStates(conv, now);
+  payload.agentState = computeAgentState(live);
+  // The Agents view (opt-in): its settings and how many sessions are in each
+  // state. No names: those are only ever in /api/agents.
+  const agentsSet = agentsSettings();
+  if (agentsSet.enabled && !sourceFilter) noteAgentUsage(entries, now);
+  payload.agents = Object.assign(agentsSet, { counts: agentsSet.enabled ? agentCounts(distinctSessions(live.states)) : null });
   if (payload.activeNow) {
     const byP = payload.agentState && payload.agentState.subagentsByProvider;
     payload.activeNow.subagents = (byP && byP[payload.activeNow.provider]) || 0;
@@ -11544,8 +11570,10 @@ function pidLooksLikeClaude(pid, now) {
   return !hit || !hit.name || CLAUDE_IMAGE_RE.test(hit.name);
 }
 let claudeRegistryMemo = { at: 0, list: [] };
-function claudeLiveRegistry(now) {
-  if (now >= claudeRegistryMemo.at && now - claudeRegistryMemo.at < liveStateMemoMs()) return claudeRegistryMemo.list;
+// maxAge: how old a scan may be for this caller (the Agents view polls faster).
+function claudeLiveRegistry(now, maxAge) {
+  const age = Math.min(liveStateMemoMs(), maxAge === undefined ? Infinity : maxAge);
+  if (now >= claudeRegistryMemo.at && now - claudeRegistryMemo.at < age) return claudeRegistryMemo.list;
   const list = [];
   const dir = path.join(claudeDir(), 'sessions');
   let names = [];
@@ -11567,7 +11595,12 @@ function claudeLiveRegistry(now) {
     if (!pidLooksLikeClaude(pid, now)) continue; // Windows/macOS: the pid now runs something else
     try { j = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) { continue; }
     if (!j || typeof j !== 'object' || typeof j.status !== 'string') continue;
-    list.push({ sessionId: typeof j.sessionId === 'string' ? j.sessionId : '', status: j.status, writtenAt: st.mtimeMs });
+    list.push({
+      sessionId: typeof j.sessionId === 'string' ? j.sessionId : '', status: j.status, writtenAt: st.mtimeMs,
+      // For the Agents view only, and only when plausible.
+      pid, cwd: typeof j.cwd === 'string' && j.cwd.length <= 4096 ? j.cwd : '',
+      updatedAt: Number.isFinite(j.statusUpdatedAt) && j.statusUpdatedAt > 1e12 && j.statusUpdatedAt <= now + 5000 ? j.statusUpdatedAt : null,
+    });
   }
   claudeRegistryMemo = { at: now, list };
   return list;
@@ -11605,12 +11638,14 @@ function sessionSubagents(c, state, now) {
   return 0;
 }
 
-// → { provider, state, sessions, subagents, subagentsByProvider, source } for the most urgent live session,
-// or null. Ranking: waiting > working > thinking > idle.
-function computeAgentState(conv, now) {
+// Every live session's state: { states: [{ provider, state, source, sid, conv,
+// reg (its registry record or null), subagents }], subagents,
+// subagentsByProvider }. The ONE calculation behind payload.agentState, the
+// Discord presence and /api/agents.
+function liveSessionStates(conv, now, reg) {
   conv = conv || {};
   const states = [];
-  const reg = claudeLiveRegistry(now);
+  reg = reg || claudeLiveRegistry(now);
   let trusted = 0;
   let subagents = 0;
   const subagentsByProvider = {};
@@ -11644,9 +11679,11 @@ function computeAgentState(conv, now) {
     }
     if (state) {
       trusted++;
-      states.push({ provider: 'claude', state, source: 'claude-status' });
+      const row = { provider: 'claude', state, source: 'claude-status', sid: r.sessionId, conv: c || null, reg: r, subagents: 0 };
+      states.push(row);
       if (r.sessionId && !countedSids.has(r.sessionId)) {
-        addSubagents('claude', sessionSubagents(c, state, now));
+        row.subagents = sessionSubagents(c, state, now);
+        addSubagents('claude', row.subagents);
         countedSids.add(r.sessionId);
       }
     }
@@ -11660,13 +11697,20 @@ function computeAgentState(conv, now) {
     if (c.provider === 'claude' && trusted) continue;
     const state = convState(c, now);
     if (state) {
-      states.push({ provider: c.provider, state, source: 'transcript' });
+      const row = { provider: c.provider, state, source: 'transcript', sid, conv: c, reg: null, subagents: 0 };
+      states.push(row);
       if (!countedSids.has(sid)) {
-        addSubagents(c.provider, sessionSubagents(c, state, now));
+        row.subagents = sessionSubagents(c, state, now);
+        addSubagents(c.provider, row.subagents);
         countedSids.add(sid);
       }
     }
   }
+  return { states, subagents, subagentsByProvider };
+}
+// → { provider, state, sessions, subagents, subagentsByProvider, source } for the most urgent live session,
+// or null. Ranking: waiting > working > thinking > idle.
+function computeAgentState({ states, subagents, subagentsByProvider }) {
   if (!states.length) return null;
   let best = states[0];
   const byProvider = {};
@@ -11676,6 +11720,841 @@ function computeAgentState(conv, now) {
     if (!cur || LIVE_STATE_RANK[s.state] > LIVE_STATE_RANK[cur]) byProvider[s.provider] = s.state;
   }
   return { provider: best.provider, state: best.state, sessions: states.length, subagents, subagentsByProvider, source: best.source, byProvider };
+}
+
+// ---------------------------------------------------------------------------
+// AGENTS — every live session on its own (GET /api/agents; opt-in, experimental)
+//
+// The state of each session comes from liveSessionStates(), the calculation
+// payload.agentState and the Discord presence use. What differs is how the
+// logs are read: a view that polls every second or two can't re-parse whole
+// transcripts, so this path keeps one small reader per live file. The first
+// read takes the end of the file, every later one only what was appended.
+//
+// PRIVACY. Tool inputs can hold secrets and private code. From a tool call only
+// its kind, its name and at most a file's BASE name are kept. Never kept, sent
+// or logged: paths, command lines, prompts, replies. Two settings change that:
+//   agentsDetail      also keep the running command and the latest reply, each
+//                     redacted, then cut short, in memory only;
+//   agentsStreamSafe  neutral labels instead of project, title, file and tool
+//                     names (and no detail), applied HERE, so a real name never
+//                     reaches a page that could be on a stream.
+// Nothing in this section writes to disk, and no log line quotes a transcript.
+// ---------------------------------------------------------------------------
+const AGENTS_MEMO_MS = (() => { const v = parseInt(envv('AGENTS_MEMO_MS') || '', 10); return v >= 0 ? v : 800; })();
+const AGENT_TAIL_FIRST = 256 * 1024;       // the first look at a file: its last 256 KB, at once…
+const AGENT_TAIL_DEEP = [2, 8, 24].map((mb) => mb * 1024 * 1024); // …then further back in the background,
+const AGENT_TAIL_WANT = AGENT_TAIL_DEEP[1]; // this far for where the turn began, all the way for the model
+const AGENT_TAIL_MAX = 64 * 1024 * 1024;   // more than this appended between two polls: start over
+const AGENT_OPEN_MS = 120;                 // time one poll spends on files it hasn't opened before
+const AGENT_ANCHOR = 64;                   // bytes compared to tell "appended to" from "rewritten"
+function agentsSettings(cfg) {
+  const c = cfg || readConfig();
+  return { enabled: c.agents === true, streamSafe: c.agentsStreamSafe === true, detail: c.agentsDetail === true };
+}
+
+// Commands and replies are shown only with agentsDetail, and this decides how
+// much of one. Picking values out one pattern at a time is a race that can't be
+// won, so it fails closed: at any sign of a credential a command shrinks to its
+// program's name, and a reply ends before the paragraph with the sign in it.
+// What passes still loses key-like strings, logins in URLs and addresses. Every
+// step is linear: an agent can print anything, and this is the server's thread.
+const AGENT_HID = '[hidden]', AGENT_REST = '[rest hidden]';
+const AGENT_KEY_SHAPES = [
+  /-----BEGIN [A-Z ]{0,40}-----[\s\S]*?(?:-----END [A-Z ]{0,40}-----|$)/g,
+  /\b(?:sk|pk|rk)[-_][A-Za-z0-9_-]{8,}/g,
+  /\b(?:gh[a-z]_|github_pat_|glpat-|npm_|pypi-|xox[a-z]-|xapp-|hf_|dop_v1_|shp[a-z]{2}_|whsec_|hvs\.|SG\.|AKIA|ASIA|AIza|ya29\.)[A-Za-z0-9_./-]{6,}/g,
+  /\beyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]+){0,4}/g,
+];
+const AGENT_SIGNS = [
+  // words that name a secret, in any compound (DB_PASSWORD, apiKey, "access key")
+  /pass[\s_-]?(?:w|phrase|code)|kennwort|mnemonic|\bpin\b|\bnonce|\bdsn\b|webhook|hooks\.slack|\/bot\d|\/reset\/|contrase|mot de passe|senha|парол|密码|secret|token|credential|cookie|signature|securestring|authoriz|bearer|\bjwt\b|\bvault\b|\bcreds\b/i,
+  /(?:api|access|private|signing|encryption|session|licen[sc]e|account|storage|master|recovery|backup|activation|product|ssh|security|auth|verification|2fa|mfa|otp|wi-?fi|seed)[\s_.-]{0,2}(?:keys?|codes?|phrases?)(?![a-z])|session[\s_.-]?id/i,
+  /\blog[\s-]?[io]n\b|\bsign[\s-]?in\s{1,4}(?:with|as|using)|identified\s{1,8}(?:with|by)/i,
+  // words that do only in front of a value: KEY=, pin: , `pw` is
+  /(?:pass|pwd|pw|pin|psk|key|auth|cred|otp|sig|sas|salt|seed|pat)s?\d{0,2}["'`\])*_]{0,4}\s{0,3}(?:[=:|→⇒–—−：＝]|->|["'`]\s{0,3},|is\b)/i,
+  // and as a flag
+  /(?:^|\s)(?:--?(?:[a-z]{0,8}pass|pass(?:in|out)|pw|key|psk|auth|user|creds?|proxy-user|basic-auth)(?![a-z])|\/r?p[:\s])/i,
+  /\bsudo\s{1,4}-\w{0,8}S|-stdin\b|<<<|\bnet(?:\.exe)?\s{1,4}use|\bAUTH\s|\benv\s{1,4}add\b|put-parameter/,
+];
+// Tools that take a password in a short flag: any flag counts for the first
+// list, a login flag for the second.
+const AGENT_PASS_TOOLS = /\b(?:mysql\w*|mariadb\w*|sshpass|redis-cli|unzip|zip|7z\w?|ssh-keygen|openssl|mongo\w*|sqlcmd|bcp|nuget|twine|ldap\w+|smbclient|gpg2?|keytool|plink|pscp|rar|unrar|cmdkey|psexec\w*|az|kinit|lftp|ftp|rclone|runas|useradd|usermod|certutil|vercel|jarsigner)(?:\.exe)?\b/i;
+const AGENT_LOGIN_TOOLS = /\b(?:curl|wget|https?(?=\s)|xh|psql|docker|podman|helm)(?:\.exe)?\b/i;
+function agentHasSecretSign(s) {
+  // An agent's own "40k tokens" and "token usage" are no secret.
+  const t = s.replace(/\btests?\s{1,3}pass(?:ed)?\b|\b\d[\d.,]{0,12}\s?[km]?\s{1,3}(?:[a-z]{1,12}\s)?tokens?\b(?!\s*[:=])|\btoken\s(?:counts?|usage|use|limits?|budgets?|costs?|spend|totals?)\b(?!\s*[:=])/gi, ' ');
+  return AGENT_SIGNS.some((re) => re.test(t))
+    || (AGENT_PASS_TOOLS.test(t) && /\s[-/]{1,2}\w/.test(t))
+    || (AGENT_LOGIN_TOOLS.test(t) && /\s-[A-Za-z]{0,6}[uUaE]/.test(t));
+}
+function agentHomeRe() { // the home folder in any spelling a shell uses for it
+  const home = os.homedir().replace(/[\\/]+$/, '');
+  if (home.length < 4) return null;
+  const parts = home.split(/[\\/]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (process.platform !== 'win32') return new RegExp(parts.join('/') + '(?![\\w.-])', 'g');
+  const d = parts.shift().slice(0, 1);
+  return new RegExp('(?:(?:[\\\\/]{2,4}\\?[\\\\/]{1,2})?' + d + ':|/(?:cygdrive/|mnt/)?' + d + ')(?:[\\\\/]{1,2}' + parts.join('[\\\\/]{1,2}') + ')(?![\\w.-])', 'gi');
+}
+function agentLongRun(m, at, all) { // a long string of letters and digits: random, or a path?
+  if (!/[0-9]/.test(m) || !/[A-Za-z]/.test(m)) return m;
+  if (!m.includes('/')) return AGENT_HID;
+  const path = m[0] === '/' || /[.~:\\@]/.test(all[at - 1] || '') || /^\.\w/.test(all.substr(at + m.length, 2));
+  if (!path) return /[+=]/.test(m) || (/[a-z]/.test(m) && /[A-Z]/.test(m)) ? AGENT_HID : m;
+  return m.split('/').map((x) => (x.length >= 20 && /[0-9]/.test(x) && /[A-Za-z]/.test(x) ? AGENT_HID : x)).join('/');
+}
+function agentScrub(s, max) {
+  for (const re of AGENT_KEY_SHAPES) s = s.replace(re, AGENT_HID);
+  s = s.replace(/:\/\/\S{1,2048}@/g, '://' + AGENT_HID + '@');                      // user:password@host
+  s = s.replace(/(:\/\/[^\s?#"'`]{1,2048})[?#][^\s"'`]*/g, '$1');                     // query strings
+  s = s.replace(/(?<![\w.+-])[\w.+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){1,6}/g, AGENT_HID); // e-mail addresses, user@host
+  s = s.replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, AGENT_HID);
+  s = s.replace(/[A-Za-z0-9+/_=-]{20,}/g, agentLongRun);
+  const home = agentHomeRe();
+  if (home) s = s.replace(home, '~');
+  s = s.replace(METER_NAME_JUNK, ' ').replace(/\s+/g, ' ').trim();
+  return !s ? null : s.length > max ? s.slice(0, max - 1).trimEnd() + '…' : s;
+}
+const agentPlain = (raw, n) => String(raw).slice(0, n).normalize('NFKC').replace(/[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '').replace(/\r\n?/g, '\n');
+function redactAgentCommand(raw, max) {
+  try {
+    const s = agentPlain(raw, 65536);
+    if (String(raw).length <= 65536 && !agentHasSecretSign(s)) return agentScrub(s.slice(0, 8192), max);
+    const m = /^\s{0,20}(?:sudo\s{1,4})?([^\s=$"'`{(<|;&]{1,200})(?=\s)/.exec(s);
+    const program = m && agentFileName(m[1]);
+    return program && /^[A-Za-z][A-Za-z_.-]{0,20}\d{0,2}(?:\.exe)?$/.test(program) ? program + ' ' + AGENT_REST : AGENT_HID;
+  } catch (_) { return null; } // can't be made safe: not shown
+}
+function redactAgentText(raw, max) {
+  try {
+    const kept = [];
+    let hid = false;
+    for (const part of agentPlain(raw, 8192).split(/\n\s*\n/)) {
+      if (agentHasSecretSign(part)) { hid = true; break; }
+      kept.push(part);
+    }
+    const s = agentScrub(kept.join('\n'), max);
+    return !hid ? s : s ? s + ' ' + AGENT_REST : AGENT_HID;
+  } catch (_) { return null; }
+}
+// A name shown as text: control, bidi and zero-width characters out, capped.
+function agentName(v, max) {
+  if (typeof v !== 'string') return null;
+  const s = v.slice(0, 4096).replace(METER_NAME_JUNK, ' ').replace(/\s+/g, ' ').trim();
+  return !s ? null : s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+// One spelling per folder: forward slashes, no slash at the end, and on Windows
+// a plain drive letter for Git Bash's /c/, WSL's /mnt/c/ and \\?\C:\.
+function agentPath(p) {
+  if (typeof p !== 'string' || p.length > 4096) return '';
+  let s = p.replace(/\\/g, '/');
+  if (process.platform === 'win32') s = s.replace(/^\/\/\?\//, '').replace(/^\/(?:cygdrive\/|mnt\/)?([a-z])(?=\/|$)/i, '$1:');
+  let end = s.length;
+  while (end > 1 && s[end - 1] === '/') end--;
+  return s.slice(0, end);
+}
+const agentPathKey = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+const agentIsHome = (p) => agentPathKey(p) === agentPathKey(agentPath(os.homedir()));
+// The base name of a path (either separator), or null. Whatever doesn't look
+// like a file name (or looks like a key) is dropped rather than shown.
+function agentFileName(p) {
+  const full = agentPath(p);
+  if (!full || agentIsHome(full)) return null;
+  const b = full.slice(full.lastIndexOf('/') + 1);
+  if (!b || /[?&="'`;|<>${}*\r\n]/.test(b)) return null;
+  for (const re of AGENT_KEY_SHAPES) { re.lastIndex = 0; if (re.test(b)) return null; }
+  return agentName(b, 60);
+}
+// A model id fit to show. A local model's can be a path and a Bedrock profile's
+// an ARN: only the last part. Stream-safe: an id from the price tables, or none.
+function agentModelName(id, safe) {
+  if (typeof id !== 'string' || !id) return null;
+  const name = agentName(id.slice(0, 4096).split(/[\\/]/).pop(), 60);
+  if (!safe || !name) return name;
+  const base = canonicalClaudeModel(canonicalOpenAIModel(id.slice(0, 200))).replace(/\[1m\]$/i, '').replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2}|latest)$/, '');
+  const has = (t) => Object.prototype.hasOwnProperty.call(t, base);
+  return base !== '__default__' && (has(PRICING) || has(PRICING_OPENAI) || has(PRICING_GOOGLE)) ? base : 'Other model'; // never a private prefix
+}
+const agentEffort = (v) => (typeof v === 'string' && /^[a-z][a-z-]{0,23}$/.test(v) ? v : null);
+
+// Tool name → kind of work. Anything else is "other" and shows its own name.
+const AGENT_TOOL_KINDS = new Map(Object.entries({
+  Edit: 'edit', MultiEdit: 'edit', NotebookEdit: 'edit', apply_patch: 'edit', Write: 'write',
+  Read: 'read', NotebookRead: 'read', view_image: 'read', Grep: 'search', Glob: 'search', LS: 'search',
+  Bash: 'command', PowerShell: 'command', BashOutput: 'command', TaskOutput: 'command', Monitor: 'command',
+  shell: 'command', shell_command: 'command', exec_command: 'command', unified_exec: 'command',
+  local_shell_call: 'command', write_stdin: 'command', exec: 'command',
+  WebFetch: 'web', WebSearch: 'websearch', web_search: 'websearch',
+  Agent: 'helper', Task: 'helper', Workflow: 'helper', spawn_agent: 'helper', wait: 'helper', wait_agent: 'helper', send_input: 'helper',
+  TodoWrite: 'todo', TaskCreate: 'todo', TaskUpdate: 'todo', update_plan: 'todo', Skill: 'skill',
+  AskUserQuestion: 'question', request_user_input: 'question', ExitPlanMode: 'plan',
+}));
+// One open tool call → { kind, tool, file, files, ts, command }.
+function agentToolInfo(name, input, ts, detail) {
+  let tool = String(name || ''), mcp = false;
+  if (/^mcp__/.test(tool)) { mcp = true; tool = tool.split('__').slice(2).join('__'); }
+  if (tool.includes('/')) { tool = tool.slice(tool.lastIndexOf('/') + 1); mcp = !AGENT_TOOL_KINDS.has(tool) || tool === 'request_user_input'; } // only Codex's own one waits
+  let kind = mcp ? 'other' : AGENT_TOOL_KINDS.get(tool) || 'other';
+  tool = /^[A-Za-z][\w.-]{0,47}$/.test(tool) ? tool : null; // never free text
+  let inp = input, file = null, files = 0, command = null;
+  if (typeof inp === 'string') {
+    const text = inp;
+    inp = null;
+    if (text.length < 4 * 1024 * 1024 && /^\s*[{[]/.test(text)) { try { inp = JSON.parse(text); } catch (_) { /* not JSON */ } }
+    if (!inp && kind === 'edit') inp = { input: text };
+  }
+  // Codex names a patch's files on header lines of its own, in apply_patch or in
+  // a shell call. Only inside a real patch: a command may merely mention one.
+  if (inp && typeof inp === 'object' && (kind === 'edit' || kind === 'command')) {
+    const parts = [];
+    for (const v of Object.values(inp)) { if (typeof v === 'string') parts.push(v); else if (Array.isArray(v)) for (const x of v) if (typeof x === 'string') parts.push(x); }
+    const names = new Set();
+    for (const text of parts) {
+      const at = text.search(/^\*\*\* Begin Patch[ \t]*\r?$/m);
+      if (at < 0 && !/^\S*apply_patch\b[^\n]*\*\*\* Begin Patch[ \t]*\r?$/m.test(text.slice(0, 4096))) continue;
+      const re = /^\*\*\* (?:Update|Add|Delete) File: ([^\r\n]{1,4096})\r?$/gm;
+      re.lastIndex = Math.max(0, at);
+      for (let m; names.size < 50 && (m = re.exec(text));) names.add(m[1].trim());
+    }
+    if (names.size) { kind = 'edit'; files = names.size; file = agentFileName(names.values().next().value); }
+  }
+  const o = inp && typeof inp === 'object' ? inp : {};
+  if (!file && (kind === 'edit' || kind === 'write' || kind === 'read')) file = agentFileName(o.file_path || o.notebook_path || o.path);
+  if (detail && kind === 'command') {
+    const a = o.action && typeof o.action === 'object' ? o.action : o;
+    const c = a.command !== undefined ? a.command : a.cmd;
+    const line = Array.isArray(c) ? c.filter((x) => typeof x === 'string').join(' ') : c;
+    if (typeof line === 'string') command = redactAgentCommand(line, 200);
+  }
+  return { kind, tool, file, files: files || (file ? 1 : 0), ts, command };
+}
+// The short label. `safe` = stream-safe: the kind of work and nothing else.
+function agentActionLabel(a, safe) {
+  const f = safe ? null : a.file;
+  const more = f && a.files > 1 ? ' + ' + (a.files - 1) + ' more' : '';
+  switch (a.kind) {
+    case 'edit': return f ? 'Editing ' + f + more : 'Editing a file';
+    case 'write': return f ? 'Writing ' + f : 'Writing a file';
+    case 'read': return f ? 'Reading ' + f : 'Reading a file';
+    case 'search': return 'Searching files';
+    case 'command': return 'Running a command';
+    case 'web': return 'Reading a web page';
+    case 'websearch': return 'Searching the web';
+    case 'helper': return 'Working with helpers';
+    case 'todo': return 'Updating its to-do list';
+    case 'skill': return 'Using a skill';
+    case 'question': return 'Asking you a question';
+    case 'plan': return 'Showing you a plan';
+    default: return !safe && a.tool ? 'Using ' + a.tool : 'Using a tool';
+  }
+}
+
+// ---- work done between requests ----
+// One queue for folder walks and long reads: 6 ms at a time, however many wait.
+const agentJobs = []; // { step(until) → done, drop }
+let agentJobTimer = null;
+function agentQueue(step, drop) {
+  if (step) agentJobs.push({ step, drop });
+  if (agentJobTimer || !agentJobs.length) return;
+  agentJobTimer = setTimeout(() => {
+    agentJobTimer = null;
+    const until = performance.now() + 6;
+    while (agentJobs.length && performance.now() < until) {
+      const job = agentJobs.shift();
+      let done = true;
+      try { done = job.step(until); } catch (_) { /* that one job is given up */ }
+      if (!done) { agentJobs.unshift(job); break; }
+    }
+    agentQueue();
+  }, 5);
+  agentJobTimer.unref();
+}
+function agentDropJobs() { for (const j of agentJobs.splice(0)) if (j.drop) j.drop(); }
+
+// ---- one reader per live file ----
+const agentTails = new Map(); // file -> reader
+function newAgentTail(kind, side) {
+  return {
+    kind, side, deep: false, size: 0, mtimeMs: 0, anchor: Buffer.alloc(0), rest: Buffer.alloc(0), whole: false,
+    cs: newClaudeConv(), // also holds a Codex rollout's kind / ts / open calls
+    calls: new Map(),    // open call id -> agentToolInfo
+    model: null, effort: null, effortTs: 0, msgId: null, msgs: 0, cwd: '', events: [], reply: null,
+    running: null, cmdTs: 0, // is a turn running (null = can't tell yet), and a slash command that may open one
+    turnTs: 0, turnKnown: false, cleared: false, // the running turn's start (0 = none runs), once the log has told
+    base: '', meta: null, forked: false, bounded: false, // Codex only
+  };
+}
+function agentPruneCalls(t) { for (const id of t.calls.keys()) if (!t.cs.open.has(id)) t.calls.delete(id); }
+function agentTurn(t, running, since, known) {
+  t.running = running; t.turnTs = since; t.cmdTs = 0;
+  if (known) t.turnKnown = true;
+}
+function agentTailClaude(t, line, detail) {
+  if (!line || CLAUDE_OTHER_RECORD.test(line)) return;
+  let rec;
+  try { rec = JSON.parse(line); } catch (_) { return; }
+  if (!rec || typeof rec !== 'object' || (rec.type !== 'user' && rec.type !== 'assistant' && rec.type !== 'system')) return;
+  const quiet = t.cs.open.size > 0 || Date.parse(rec.timestamp) - t.cs.ts > 10 * 60 * 1000; // a turn like that may have died
+  const k = claudeConvApply(rec, t.cs);
+  if (rec.isSidechain === true) return;
+  if (!t.cwd && typeof rec.cwd === 'string' && rec.cwd.length <= 4096) t.cwd = rec.cwd;
+  const ts = Date.parse(rec.timestamp);
+  if (!isFinite(ts)) return;
+  const msg = rec.message && typeof rec.message === 'object' ? rec.message : {};
+  if (rec.type === 'assistant') {
+    const again = msg.id === t.msgId;
+    if (!again) { t.msgId = msg.id; t.msgs++; }
+    const model = !rec.isApiErrorMessage && typeof msg.model === 'string' && msg.model ? servedModel(msg, msg.usage) : null;
+    if (model && !HIDDEN_MODELS.has(model)) {
+      const eff = recordedEffort(rec.effort);
+      if (eff !== undefined || model !== t.model) { t.effort = eff || null; t.effortTs = ts; } // never the last model's level
+      t.model = model;
+    }
+    if (k === 'error' || (k === 'reply' && msg.stop_reason && msg.stop_reason !== 'tool_use' && msg.stop_reason !== 'pause_turn')) agentTurn(t, false, 0, true);
+    else if (t.running !== true && !(again && t.running === false)) agentTurn(t, true, t.cmdTs, t.cmdTs > 0 || t.running === false || t.whole); // opened by a skill, or by something undated
+    if (Array.isArray(msg.content)) {
+      for (const b of msg.content) {
+        if (!b || typeof b !== 'object') continue;
+        if (b.type === 'tool_use' && typeof b.id === 'string') t.calls.set(b.id, agentToolInfo(b.name, b.input, ts, detail));
+        else if (detail && b.type === 'text' && typeof b.text === 'string') t.reply = redactAgentText(b.text, 400) || t.reply;
+      }
+    }
+  } else if (rec.type === 'user') {
+    const txt = userText(rec);
+    const cmd = parseLocalCommand(txt);
+    const toggle = ultracodeToggleEra(rec);
+    const ev = cmd ? (cmd.name === '/effort' && cmd.args ? parseEffortArgs(cmd.args, toggle) : cmd.stdout ? parseEffortStdout(cmd.stdout, toggle) : null)
+      : /\bultracode\b/i.test(txt) ? { ultracode: true } : null;
+    if (ev && t.events.length < 500) t.events.push({ ts, effort: ev.effort, ultracode: ev.ultracode });
+    if (k === 'prompt' || k === 'interrupt') t.cleared = true; // every call before it is over
+    if (k === 'interrupt') agentTurn(t, false, 0, true);
+    else if (cmd && !cmd.name) t.cmdTs = 0; // it only printed something
+    else if (cmd) { // a skill opens a turn, unless one is running
+      if (t.running !== true || quiet) { if (t.running) agentTurn(t, false, 0, true); t.cmdTs = ts; }
+    } else if (k === 'prompt' && !rec.isCompactSummary) {
+      if (t.running === true) { if (quiet) agentTurn(t, true, 0, true); } // sent into it, or after it died: can't tell
+      else agentTurn(t, true, t.running === false || t.whole ? ts : 0, t.running === false || t.whole);
+    }
+  }
+  agentPruneCalls(t);
+}
+function agentCodexMeta(t, p, rec) {
+  t.meta = Object.assign({ ownId: typeof p.id === 'string' ? p.id : '', at: Date.parse(rec.timestamp) || 0,
+    cliVersion: typeof p.cli_version === 'string' ? versionNum(p.cli_version) : 0 }, codexIdentity(p));
+  t.forked = !!p.forked_from_id;
+  if (typeof p.cwd === 'string' && p.cwd.length <= 4096) t.cwd = p.cwd;
+}
+function agentTailCodex(t, line, detail) {
+  if (!line) return;
+  let rec;
+  try { rec = JSON.parse(line); } catch (_) { return; }
+  if (!rec || typeof rec !== 'object') return;
+  const p = rec.payload && typeof rec.payload === 'object' ? rec.payload : {};
+  if (rec.type === 'session_meta') {
+    // The first one names the file (read from its head); a later one with
+    // another id is a fork's copied history.
+    if (!t.meta) agentCodexMeta(t, p, rec); // the file was still being created on the first look
+    else if (typeof p.id === 'string' && p.id && p.id !== t.meta.ownId) t.forked = true;
+    return;
+  }
+  if (rec.type === 'turn_context') {
+    if (p.model) t.model = String(p.model);
+    const eff = p.effort || (p.collaboration_mode && p.collaboration_mode.settings && p.collaboration_mode.settings.reasoning_effort);
+    if (eff) t.effort = String(eff);
+    return;
+  }
+  const ts = Date.parse(rec.timestamp);
+  if (!isFinite(ts)) return;
+  if (rec.type === 'event_msg' && p.type === 'thread_settings_applied') {
+    // Everything before the child's own snapshot is the parent's (parseCodexFile).
+    // Only a read from the start of the file can tell the first one.
+    if (t.whole && t.forked && !t.bounded && t.meta && p.thread_id === t.meta.ownId && t.meta.cliVersion >= CODEX_FORK_BOUNDARY_MIN) {
+      t.bounded = true;
+      t.cs = newClaudeConv(); t.calls.clear(); t.turnTs = 0; t.turnKnown = false; t.reply = null;
+    }
+    return;
+  }
+  if (rec.type !== 'event_msg' && rec.type !== 'response_item') return;
+  const k = codexConvStep(rec.type, p, t.cs.open);
+  if (k) { t.cs.kind = k; t.cs.ts = ts; }
+  if (p.type === 'task_started' || p.type === 'turn_started') { t.turnTs = ts; t.turnKnown = true; }
+  else if (k === 'reply') { t.turnTs = 0; t.turnKnown = true; }
+  const id = p.call_id || p.id;
+  if (k === 'tool_use' && typeof id === 'string' && t.cs.open.has(id) && !t.calls.has(id)) {
+    t.calls.set(id, agentToolInfo(t.cs.open.get(id), p.arguments !== undefined ? p.arguments : p.input !== undefined ? p.input : { action: p.action }, ts, detail));
+  }
+  if (detail && rec.type === 'event_msg' && p.type === 'agent_message' && typeof p.message === 'string') t.reply = redactAgentText(p.message, 400) || t.reply;
+  agentPruneCalls(t);
+}
+// Feed the next bytes of the file. A last line without its newline counts as
+// soon as it is complete JSON, as it does in the full parse.
+function agentTailFeed(t, buf, detail) {
+  const apply = t.kind === 'codex' ? agentTailCodex : agentTailClaude;
+  let from = 0;
+  for (let nl = buf.indexOf(10); nl >= 0; nl = buf.indexOf(10, from)) {
+    const piece = buf.subarray(from, nl);
+    const line = t.rest.length ? Buffer.concat([t.rest, piece]) : piece;
+    t.rest = Buffer.alloc(0);
+    from = nl + 1;
+    if (line.length <= LINE_MAX_CHARS) apply(t, line.toString('utf8'), detail);
+  }
+  if (from < buf.length) {
+    // Past the limit only the length matters: the line is dropped at its newline.
+    if (t.rest.length <= LINE_MAX_CHARS) t.rest = Buffer.concat([t.rest, buf.subarray(from)]);
+  }
+}
+function agentTailFlush(t, detail) {
+  if (!t.rest.length || t.rest.length > LINE_MAX_CHARS) return;
+  const last = t.rest[t.rest.length - 1];
+  if (last !== 125 && !(last === 13 && t.rest[t.rest.length - 2] === 125)) return; // } or }\r
+  const line = t.rest.toString('utf8');
+  try { JSON.parse(line); } catch (_) { return; }
+  t.rest = Buffer.alloc(0);
+  (t.kind === 'codex' ? agentTailCodex : agentTailClaude)(t, line, detail);
+}
+function agentReadRange(fd, from, to) { // → the bytes, in pieces
+  const out = [];
+  while (from < to) {
+    const buf = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, to - from));
+    const n = fs.readSync(fd, buf, 0, buf.length, from);
+    if (!n) break;
+    from += n;
+    out.push(buf.subarray(0, n));
+  }
+  return out;
+}
+function agentTailSettled(t, win) {
+  if (t.side) return t.cs.sideTs > 0;
+  // A fork's file opens with its parent's history, stamped with the time of the
+  // fork: until something later turns up, this may still be the parent's.
+  if (t.kind === 'codex' && t.forked && t.meta && t.meta.cliVersion >= CODEX_FORK_BOUNDARY_MIN && !(t.cs.ts > t.meta.at + 5000)) return false;
+  if (!t.model) return false;
+  // A prompt (or a Codex turn's start or end) settles every earlier call. Without
+  // one, a second model reply does: a reply is only made once every call before
+  // it has its result.
+  return (t.turnKnown && (t.cleared || t.kind === 'codex')) || (win >= AGENT_TAIL_WANT && (t.kind === 'codex' || t.msgs >= 2));
+}
+// What a file says about itself on its first lines: the folder the session
+// started in, or a rollout's identity.
+function agentTailHead(fd, size, t) {
+  const codex = t.kind === 'codex', want = codex ? 4 * 1024 * 1024 : 64 * 1024;
+  let head = Buffer.alloc(0);
+  for (let step = 64 * 1024; ; step *= 4) {
+    head = Buffer.concat(agentReadRange(fd, 0, Math.min(size, step, want)));
+    if (!codex || head.indexOf(10) >= 0 || step >= want || step >= size) break;
+  }
+  for (const line of head.toString('utf8').split('\n')) {
+    let rec;
+    try { rec = JSON.parse(line); } catch (_) { if (codex) return; continue; }
+    if (!rec || typeof rec !== 'object') continue;
+    if (codex) {
+      if (rec.type === 'session_meta' && rec.payload && typeof rec.payload === 'object') agentCodexMeta(t, rec.payload, rec);
+      return;
+    }
+    if (typeof rec.cwd === 'string' && rec.cwd && rec.cwd.length <= 4096) { t.cwd = rec.cwd; return; }
+  }
+}
+const agentLastBytes = (list) => Buffer.from(Buffer.concat(list.slice(-2)).subarray(-AGENT_ANCHOR));
+// The reader of a file, brought up to date. Bytes are read before any of them is
+// used, so a file that can't be read right now simply keeps what was known.
+function* agentTailOpen(file, kind, side, detail, wins) {
+  let fd = null;
+  try {
+    fd = fs.openSync(file, 'r');
+    const st = fs.fstatSync(fd);
+    for (let i = 0; ; i++) {
+      const from = Math.max(0, st.size - wins[i]);
+      const t = newAgentTail(kind, side);
+      t.whole = from === 0;
+      t.base = path.basename(file, '.jsonl');
+      if (!side) agentTailHead(fd, st.size, t);
+      t.size = from;
+      let started = t.whole;
+      while (t.size < st.size) {
+        // Pieces grow with an unfinished line, so a huge one isn't copied again and again.
+        let [b] = agentReadRange(fd, t.size, Math.min(st.size, t.size + Math.max(512 * 1024, t.rest.length)));
+        if (!b) break;
+        t.size += b.length;
+        t.anchor = agentLastBytes([t.anchor, b]);
+        if (!started) { // the window opens mid-line: begin at the next one
+          const nl = b.indexOf(10);
+          started = nl >= 0;
+          b = b.subarray(started ? nl + 1 : b.length);
+        }
+        agentTailFeed(t, b, detail);
+        yield;
+      }
+      agentTailFlush(t, detail);
+      t.mtimeMs = st.mtimeMs;
+      t.deep = t.whole || agentTailSettled(t, wins[i]);
+      if (t.deep || i === wins.length - 1) return t;
+    }
+  } finally { if (fd !== null) try { fs.closeSync(fd); } catch (_) {} }
+}
+const agentDeepening = new Set(); // files being read further back
+function agentDeepen(file, t, detail) {
+  if (t.deep || agentDeepening.has(file)) return;
+  agentDeepening.add(file);
+  const read = agentTailOpen(file, t.kind, t.side, detail, AGENT_TAIL_DEEP);
+  agentQueue((until) => {
+    let r = { done: true };
+    try { if (agentTails.has(file)) do r = read.next(); while (!r.done && performance.now() < until); } catch (_) { r = { done: true }; } // unreadable: the next poll asks again
+    if (!r.done) return false;
+    read.return(); // the session may have ended meanwhile: close its file
+    agentDeepening.delete(file);
+    if (r.value && agentTails.has(file)) { r.value.deep = true; agentTails.set(file, r.value); } // what came since is read as an append
+    return true;
+  }, () => read.return());
+}
+function agentTail(file, kind, side, st, detail) {
+  const old = agentTails.get(file) || null;
+  if (old && old.size === st.size && old.mtimeMs === st.mtimeMs) return old;
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch (_) { return old; }
+  try {
+    if (old && st.size > old.size && st.size - old.size <= AGENT_TAIL_MAX) {
+      const probe = Buffer.alloc(old.anchor.length);
+      if (fs.readSync(fd, probe, 0, probe.length, old.size - probe.length) === probe.length && probe.equals(old.anchor)) {
+        const bytes = agentReadRange(fd, old.size, st.size);
+        for (const b of bytes) agentTailFeed(old, b, detail);
+        old.anchor = agentLastBytes([old.anchor].concat(bytes));
+        for (const b of bytes) old.size += b.length;
+        old.mtimeMs = st.mtimeMs;
+        agentTailFlush(old, detail);
+        return old;
+      }
+    }
+    let r;
+    const read = agentTailOpen(file, kind, side, detail, [AGENT_TAIL_FIRST]);
+    do r = read.next(); while (!r.done);
+    agentTails.set(file, r.value);
+    return r.value;
+  } catch (_) { return old; } finally { try { fs.closeSync(fd); } catch (_) {} }
+}
+function agentTailConv(t) {
+  if (t.kind !== 'codex') return claudeConvOf(t.cs);
+  // Still inside a fork's copied history: nothing of its own yet.
+  if (!t.whole && t.forked && t.meta && t.meta.cliVersion >= CODEX_FORK_BOUNDARY_MIN && !(t.cs.ts > t.meta.at + 5000)) return null;
+  return codexConvOf(t.cs.kind, t.cs.ts, t.cs.open, !!t.meta && t.meta.isSub, (t.meta && (t.meta.groupSid || t.meta.sid)) || t.base);
+}
+
+// ---- which files to look at ----
+// A log folder can hold many thousands of files, so it is never listed in one
+// go: a lister walks it in slices of a few ms between other requests, and again
+// after 80 times what the walk cost (5 s to a minute). In between, each poll
+// looks only at the folders and files that changed last, which is where a new
+// or resumed session turns up. `ready` = walked once.
+const AGENT_CHECK_MS = Math.min(1000, AGENTS_MEMO_MS * 2);
+const AGENT_WARM_FILES = 150, AGENT_WARM_DIRS = 200;
+const agentListers = new Map(); // root -> lister
+let agentInlineMs = 0;          // walking still allowed inside the current poll
+function agentLister(root, now, opts) {
+  let l = agentListers.get(root);
+  if (!l) agentListers.set(root, l = Object.assign({ root, files: new Map(), dirs: new Map(), names: new Map(), warm: [], warmDirs: [], at: 0, cost: 0, checkedAt: 0, ready: false, walk: null }, opts));
+  l.usedAt = now;
+  if (l.ready && !l.walk && (now < l.checkedAt || now - l.checkedAt >= AGENT_CHECK_MS)) agentListerCheck(l, now);
+  if (!l.walk && (!l.ready || now < l.at || now - l.at >= Math.min(60000, Math.max(5000, l.cost * 80)))) {
+    const w = l.walk = { files: new Map(), dirs: new Map(), cost: 0 };
+    w.steps = agentWalkSteps(l, w);
+    const t0 = performance.now();
+    if (l.ready || !agentWalkSlice(l, w, agentInlineMs)) { agentQueue((until) => l.walk !== w || agentListers.get(root) !== l || agentWalkSlice(l, w, until - performance.now())); }
+    agentInlineMs = Math.max(0, agentInlineMs - (performance.now() - t0));
+  }
+  return l;
+}
+function* agentWalkSteps(l, w) {
+  const seen = new Set(), stack = [[l.root, 0]];
+  while (stack.length) {
+    const [dir, depth] = stack.pop();
+    let real = dir, ents;
+    try { real = fs.realpathSync.native(dir); } catch (_) {}
+    if (seen.has(real)) continue; // a link back up
+    seen.add(real);
+    try { w.dirs.set(dir, { m: fs.statSync(dir).mtimeMs, depth }); ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { w.dirs.delete(dir); continue; }
+    for (const e of ents) { agentWalkEntry(l, dir, depth, e, w.files, (d) => stack.push([d, depth + 1])); yield; }
+  }
+}
+function agentWalkEntry(l, dir, depth, e, files, onDir) {
+  const full = path.join(dir, e.name);
+  let isDir = e.isDirectory(), st = null;
+  if (e.isSymbolicLink()) { try { st = fs.statSync(full); isDir = st.isDirectory(); } catch (_) { return; } }
+  if (isDir) {
+    if (depth < WALK_MAX_DEPTH && !(depth >= l.skipFrom && CLAUDE_FILE_DIRS.has(e.name))) onDir(full);
+  } else if (l.accept.test(e.name) && (st = st || agentStat(full))) files.set(full, st.mtimeMs);
+}
+function agentWalkSlice(l, w, ms) {
+  const t0 = performance.now();
+  let end = false;
+  while (performance.now() - t0 < ms) if (w.steps.next().done) { end = true; break; }
+  w.cost += performance.now() - t0;
+  if (!end) return false;
+  l.files = w.files; l.dirs = w.dirs; l.at = Date.now(); l.cost = w.cost; l.ready = true; l.walk = null;
+  l.names = new Map();
+  for (const f of w.files.keys()) agentListerName(l, f);
+  const recent = Date.now() - LIVE_STATE_MAX_AGE_MS;
+  l.warm = Array.from(w.files).sort((a, b) => b[1] - a[1]).filter((x, i) => i < (l.warmFiles || AGENT_WARM_FILES) || x[1] >= recent).map((x) => x[0]);
+  l.warmDirs = Array.from(w.dirs).filter((x) => x[1].depth <= l.watchDepth).sort((a, b) => b[1].m - a[1].m).slice(0, AGENT_WARM_DIRS).map((x) => x[0]);
+  return true;
+}
+function agentListerName(l, f) {
+  const n = path.basename(f), have = l.names.get(n);
+  if (have) have.push(f); else l.names.set(n, [f]);
+}
+function agentListerCheck(l, now) {
+  l.checkedAt = now;
+  if (!l.dirs.has(l.root)) { if (fs.existsSync(l.root)) l.at = 0; return; } // it exists now: walk it
+  const look = l.warmDirs.slice();
+  for (let i = 0; i < look.length && i < 1000; i++) {
+    const dir = look[i], known = l.dirs.get(dir);
+    let m, ents;
+    try { m = fs.statSync(dir).mtimeMs; if (known && known.m === m) continue; ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { continue; }
+    const depth = known ? known.depth : 0;
+    l.dirs.set(dir, { m, depth });
+    for (const e of ents) {
+      const full = path.join(dir, e.name);
+      if (l.files.has(full) || l.dirs.has(full)) continue;
+      const add = new Map();
+      agentWalkEntry(l, dir, depth, e, add, (d) => { l.dirs.set(d, { m: -1, depth: depth + 1 }); l.warmDirs.push(d); look.push(d); });
+      for (const [f, t] of add) { l.files.set(f, t); agentListerName(l, f); l.warm.push(f); }
+    }
+  }
+  for (const f of l.warm) { const st = agentStat(f); if (st) l.files.set(f, st.mtimeMs); else l.files.delete(f); }
+}
+function agentStat(f) { try { const st = fs.statSync(f); return st.isFile() ? st : null; } catch (_) { return null; } }
+// → { files: Map(file → { kind, side, st }), complete }. complete: false while a
+// folder is still being listed for the first time.
+function agentFiles(now, reg) {
+  const out = new Map();
+  let complete = true;
+  const isSide = (f) => /[\\/]subagents[\\/]/.test(f);
+  const recent = (f, kind) => {
+    if (out.has(f)) return;
+    const st = agentStat(f);
+    if (st && now - st.mtimeMs <= LIVE_STATE_MAX_AGE_MS) out.set(f, { kind, side: kind === 'claude' && isSide(f), st });
+  };
+  const listed = (root, kind, opts) => {
+    const l = agentLister(root, now, opts);
+    if (!l.ready) complete = false;
+    for (const f of l.warm) if (now - (l.files.get(f) || 0) <= LIVE_STATE_MAX_AGE_MS) recent(f, kind);
+    return l;
+  };
+  agentInlineMs = 40;
+  const claude = listed(projectsRoot(), 'claude', { accept: /\.jsonl$/, skipFrom: 1, watchDepth: 1 });
+  // Every session the registry lists, however long it has been quiet, and at
+  // once when it is newer than the listing. (Two folders can hold one session.)
+  for (const sid of new Set(reg.map((r) => r.sessionId))) {
+    if (!/^[\w-]{1,100}$/.test(sid)) continue; // it becomes part of a path
+    let mains = (claude.names.get(sid + '.jsonl') || []).filter((f) => !isSide(f));
+    if (!mains.length) {
+      let dirs = [];
+      try { dirs = fs.readdirSync(projectsRoot()); } catch (_) {}
+      mains = dirs.map((d) => path.join(projectsRoot(), d, sid + '.jsonl')).filter(agentStat);
+    }
+    for (const f of mains) {
+      const st = agentStat(f);
+      if (!st) continue;
+      out.set(f, { kind: 'claude', side: false, st });
+      listed(f.slice(0, -'.jsonl'.length), 'claude', { accept: /\.jsonl$/, skipFrom: 0, watchDepth: WALK_MAX_DEPTH, warmFiles: 12 });
+    }
+  }
+  const codex = listed(codexSessionsRoot(), 'codex', { accept: /^rollout-.*\.jsonl$/, skipFrom: Infinity, watchDepth: 3 });
+  if (!codex.ready) for (const day of [now, now - 864e5]) { // meanwhile: today's and yesterday's
+    const d = path.join(codexSessionsRoot(), ...localDateStr(day).split('-'));
+    let names = [];
+    try { names = fs.readdirSync(d); } catch (_) {}
+    for (const n of names) if (codex.accept.test(n)) recent(path.join(d, n), 'codex');
+  }
+  for (const [root, l] of agentListers) if (Math.abs(now - l.usedAt) > 60000) agentListers.delete(root);
+  return { files: out, complete };
+}
+// A value reused for a while: at least `minMs`, and 40 times what it cost.
+const agentKept = new Map(); // key -> { at, cost, val }
+function agentKeep(key, now, minMs, make) {
+  const hit = agentKept.get(key);
+  if (hit && now >= hit.at && now - hit.at < Math.min(30000, Math.max(minMs, hit.cost * 40))) return hit.val;
+  const t0 = performance.now(), val = make();
+  agentKept.set(key, { at: now, cost: performance.now() - t0, val });
+  return val;
+}
+// Antigravity keeps no line-by-line log: only whether a conversation is running.
+function agentAntigravityConvs(conv, now) {
+  for (const f of agentKeep('antigravity', now, 2000, antigravityConversationFiles)) {
+    const st = agentStat(f);
+    if (!st) continue;
+    const mtime = antigravityMtimeMs(f, st);
+    if (now - mtime > LIVE_STATE_MAX_AGE_MS) continue;
+    const c = fileCache.get(f);
+    foldConv(conv, c && c.conv && c.mtimeMs === mtime ? c.conv
+      : { provider: 'antigravity', sessionId: path.basename(f, '.db'), kind: 'reply', ts: mtime, open: [], sideTs: 0 });
+  }
+  applyAntigravityStatus(conv);
+}
+
+// ---- what only the full parse knows ----
+// Tokens, spend and ultracode per session, noted when a summary is built (the
+// dashboard, the tray and Discord all cause one). Never triggers a build.
+let agentUsage = { at: 0, map: new Map() };
+function noteAgentUsage(entries, now) {
+  const map = new Map();
+  for (const e of entries) {
+    if (!e.sessionId || e.source === API_SOURCE) continue;
+    let u = map.get(e.sessionId);
+    if (!u) map.set(e.sessionId, u = { cost: 0, tokens: 0, ts: 0, last: 0, model: null, effort: null, ultracode: false });
+    u.cost += e.cost; u.tokens += tokensOf(e);
+    if (e.ts > u.last) u.last = e.ts;
+    if (e.ts >= u.ts && !e.sidechain && !e.advisor && !e.declined && !HIDDEN_MODELS.has(e.model)) {
+      u.ts = e.ts; u.model = e.model; u.effort = e.effort || null; u.ultracode = !!e.ultracode;
+    }
+  }
+  for (const [sid, u] of map) if (now - u.last > 7 * 864e5) map.delete(sid);
+  agentUsage = { at: now, map };
+}
+
+// ---- the payload ----
+// Neutral labels, handed out in order of appearance and kept while the server
+// runs, so "Project B" stays the same project all stream long.
+const agentMasks = { project: new Map(), agent: new Map() };
+function agentMask(kind, key) {
+  const m = agentMasks[kind];
+  if (!m.has(key)) { if (m.size >= 2000) m.clear(); m.set(key, m.size); }
+  const n = m.get(key);
+  if (kind === 'agent') return 'Agent ' + (n + 1);
+  let s = '';
+  for (let i = n; i >= 0; i = Math.floor(i / 26) - 1) s = String.fromCharCode(65 + (i % 26)) + s;
+  return 'Project ' + s;
+}
+const agentHash = (s) => crypto.createHash('sha256').update(s).digest('hex').slice(0, 12);
+// A session's project: the folder it started in. A Claude Code worktree counts
+// as its repository, so parallel sessions on one project stay together.
+function agentProject(cwd) {
+  const p = agentPath(cwd);
+  if (!p) return { key: '', name: null, worktree: null };
+  const at = p.indexOf('/.claude/worktrees/');
+  const root = at > 0 ? p.slice(0, at) : p;
+  return {
+    key: agentPathKey(root),
+    name: agentIsHome(root) ? 'Home folder' : agentName(root.slice(root.lastIndexOf('/') + 1), 60),
+    worktree: at > 0 ? agentName(p.slice(at + 19).split('/')[0], 60) : null,
+  };
+}
+function agentRow(s, t, title, set) {
+  const c = s.conv, r = s.reg;
+  const known = s.sid ? agentUsage.map.get(s.sid) : null;
+  const id = agentHash(s.provider + ':' + (s.sid || 'pid:' + (r ? r.pid : '')));
+  const calls = t ? Array.from(t.calls.values()) : [];
+  // The call to show: one that waits on you, else the newest that isn't a helper.
+  const asks = calls.filter((a) => a.kind === 'question' || a.kind === 'plan');
+  const own = calls.filter((a) => a.kind !== 'helper');
+  const call = s.state !== 'working' && s.state !== 'waiting' ? null : asks[asks.length - 1] || own[own.length - 1] || calls[calls.length - 1] || null;
+  const asking = s.state === 'waiting' && call && (call.kind === 'question' || call.kind === 'plan');
+  // Since when: from a recorded time or not at all.
+  const said = r && r.updatedAt;
+  const since = asking ? call.ts
+    : s.state === 'waiting' ? said || (call ? call.ts : null)
+      : s.state === 'working' ? (call ? call.ts : r && r.status === 'shell' ? said : null)
+        : s.state === 'thinking' ? (c && (c.kind === 'prompt' || c.kind === 'tool_result') ? c.ts : said && !(c && c.ts > said) ? said : null)
+          : said || (c && (c.kind === 'reply' || c.kind === 'interrupt' || c.kind === 'error') ? c.ts : null);
+  // Ultracode is never in a transcript entry: the last full parse knows it, and
+  // a later /effort or prompt changes it. Neither = unknown.
+  let ultracode = known && known.ts ? known.ultracode : null;
+  const model = (t && t.model) || (known && known.model) || null;
+  let effort = t && t.effort ? t.effort : known && known.model === model ? known.effort : null;
+  if (t) for (const ev of t.events) {
+    if (ev.ultracode !== undefined && !(known && ev.ts <= known.ts)) ultracode = ev.ultracode;
+    if (ev.effort !== undefined && ev.ts > Math.max(t.effortTs, known ? known.ts : 0)) effort = ev.effort;
+  }
+  if (s.provider !== 'claude') ultracode = false;
+  const cwd = (r && r.cwd) || (t && t.cwd) || '';
+  const sum = s.provider === 'antigravity' ? antigravitySummaries().get(s.sid) : null;
+  const proj = agentProject(sum ? sum.folder : cwd);
+  const safe = set.streamSafe;
+  const last = Math.max(c ? c.ts : 0, c ? c.sideTs : 0) || (r ? r.writtenAt : 0);
+  return {
+    id,
+    shortId: safe || !s.sid ? null : agentName(s.sid.slice(0, 8), 8),
+    provider: s.provider,
+    project: !proj.key ? null : safe
+      ? { id: agentMask('project', proj.key).toLowerCase().replace(' ', '-'), name: agentMask('project', proj.key) }
+      : { id: agentHash('project:' + proj.key), name: proj.name },
+    worktree: safe ? null : proj.worktree,
+    title: safe ? agentMask('agent', id) : agentName(title, 80),
+    state: s.state,
+    since: since ? Math.round(since) : null,
+    turnSince: s.state !== 'idle' && t && t.turnTs ? t.turnTs : null, // null too while only helpers still work
+    lastActivity: last ? Math.round(last) : null,
+    source: s.source,
+    // What it waits for: an answer, a plan to approve, or (a pending call in a
+    // session Claude Code itself reports as waiting) a permission.
+    waitingFor: s.state !== 'waiting' ? null : asking ? call.kind : call ? 'permission' : null,
+    model: agentModelName(model, safe),
+    effort: agentEffort(effort),
+    ultracode,
+    action: call ? { kind: call.kind, tool: safe ? null : call.tool, file: safe ? null : call.file, label: agentActionLabel(call, safe), more: calls.length - 1 } : null,
+    subagents: s.subagents,
+    usage: known ? { cost: known.cost, tokens: known.tokens, asOf: agentUsage.at } : null,
+    detail: set.detail && !safe ? { command: call ? call.command : null, reply: t ? t.reply : null } : null,
+  };
+}
+let agentsMemo = { at: 0, key: '', payload: null };
+let agentsDetailWas = false;
+function resetAgents() { agentTails.clear(); agentListers.clear(); agentKept.clear(); agentDropJobs(); agentDeepening.clear(); agentsMemo = { at: 0, key: '', payload: null }; }
+function agentsPayload() {
+  const set = agentsSettings();
+  const base = { ok: true, version: PULSE_VERSION, enabled: set.enabled, streamSafe: set.streamSafe, detail: set.detail };
+  if (!set.enabled) {
+    if (agentTails.size || agentsMemo.payload) resetAgents(); // off: nothing is kept
+    return Object.assign(base, { now: Date.now(), complete: true, counts: null, agents: [] });
+  }
+  const now = Date.now();
+  const key = set.streamSafe + ':' + set.detail;
+  if (agentsMemo.payload && agentsMemo.key === key && now >= agentsMemo.at && now - agentsMemo.at < AGENTS_MEMO_MS) return agentsMemo.payload;
+  if (agentsDetailWas !== set.detail) { resetAgents(); agentsDetailWas = set.detail; } // what was (not) kept no longer fits
+  const conv = Object.create(null), tails = new Map(); // tails: sid -> reader of its newest main file
+  const reg = claudeLiveRegistry(now, AGENTS_MEMO_MS);
+  const found = agentFiles(now, reg), files = found.files;
+  // Opening a long transcript takes a while, so after AGENT_OPEN_MS the rest
+  // waits for the next poll. A session not read yet is left out, not guessed at.
+  const t0 = performance.now(), pending = new Set();
+  for (const [f, x] of files) {
+    if (!agentTails.has(f) && performance.now() - t0 > AGENT_OPEN_MS) { if (!x.side) pending.add(path.basename(f, '.jsonl')); continue; }
+    const t = agentTail(f, x.kind, x.side, x.st, set.detail);
+    if (t) agentDeepen(f, t, set.detail);
+    const c = t && agentTailConv(t);
+    if (!c) continue;
+    foldConv(conv, c);
+    const cur = tails.get(c.sessionId);
+    if (c.kind && (!cur || t.cs.ts >= cur.cs.ts)) tails.set(c.sessionId, t);
+  }
+  for (const f of agentTails.keys()) if (!files.has(f)) agentTails.delete(f);
+  try { agentAntigravityConvs(conv, now); } catch (_) { /* mid-write: next time */ }
+  const live = liveSessionStates(conv, now, reg);
+  const titles = agentKeep('titles', now, 3000, readDesktopTitles);
+  const agents = distinctSessions(live.states)
+    .filter((s) => !pending.has(s.sid))
+    .map((s) => agentRow(s, tails.get(s.sid), Object.prototype.hasOwnProperty.call(titles, s.sid) ? titles[s.sid] : null, set))
+    .sort((a, b) => LIVE_STATE_RANK[b.state] - LIVE_STATE_RANK[a.state] || (a.id < b.id ? -1 : 1));
+  const payload = Object.assign(base, {
+    now, complete: found.complete && !pending.size && !agentDeepening.size, counts: agentCounts(agents), agents, currency: slimCurrency(currencyForPayload()),
+  });
+  agentsMemo = { at: now, key, payload };
+  return payload;
+}
+function agentCounts(list) {
+  const n = { total: list.length, waiting: 0, working: 0, thinking: 0, idle: 0 };
+  for (const s of list) n[s.state]++;
+  return n;
+}
+// `claude --resume` keeps the session id, so a crashed process's leftover and
+// the resumed one can both be listed: one session, the newest record's state.
+function distinctSessions(states) {
+  const out = new Map();
+  for (const s of states) {
+    const k = s.sid ? s.provider + ':' + s.sid : 'pid:' + (s.reg ? s.reg.pid : out.size);
+    const cur = out.get(k);
+    if (!cur) out.set(k, s);
+    else if (s.reg && cur.reg && s.reg.writtenAt > cur.reg.writtenAt) out.set(k, Object.assign({}, s, { subagents: Math.max(s.subagents, cur.subagents) }));
+  }
+  return Array.from(out.values());
 }
 
 // Human model name for the presence line: claude-opus-5-5 → "Opus 5.5",
@@ -14631,10 +15510,47 @@ function startServer(port, host, opts) {
         // a shallow copy — the payload object itself may be the memoized one.
         // The one-time rename notice is never shown on a phone.
         res.end(JSON.stringify(Object.assign({}, payload,
-          viaPhone ? { rename: null } : null,
+          viaPhone ? { rename: null, agents: null } : null,
           { access: viaPhone
             ? (ctx.phoneEdit ? { mode: 'phone', readOnly: false, edit: true, allow: Array.from(PHONE_EDIT_ROUTES) } : { mode: 'phone', readOnly: true })
             : { mode: 'local', readOnly: false } })));
+        return;
+      }
+      if (route === '/api/agents') {
+        // Every live session (see AGENTS). Not in PHONE_API_ROUTES.
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify(agentsPayload()));
+        return;
+      }
+      if (route === '/api/agents/settings') {
+        // JSON { enabled?, streamSafe?, detail? }, each a boolean → config
+        // agents / agentsStreamSafe / agentsDetail. This PC only (not in
+        // PHONE_EDIT_ROUTES); verified by re-reading config.json, so the page
+        // never says "stream-safe" over a setting that wasn't saved.
+        if (!allowMutation(req, res)) return;
+        readJsonBody(req, 1024, (bodyErr, body) => {
+          const reply = (code, obj) => {
+            res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify(obj));
+          };
+          if (bodyErr) return reply(400, { ok: false, error: bodyErr.message });
+          const keys = { enabled: 'agents', streamSafe: 'agentsStreamSafe', detail: 'agentsDetail' };
+          const patch = {};
+          for (const k of Object.keys(keys)) {
+            if (body[k] === undefined) continue;
+            if (typeof body[k] !== 'boolean') return reply(400, { ok: false, error: k + ' must be true or false' });
+            patch[keys[k]] = body[k];
+          }
+          if (!Object.keys(patch).length) return reply(400, { ok: false, error: 'nothing to change: send enabled, streamSafe or detail' });
+          const wrote = writeConfig(patch);
+          const back = wrote ? readConfigStrict() : null;
+          if (!back || Object.keys(patch).some((k) => back[k] !== patch[k])) {
+            return reply(500, { ok: false, error: 'couldn’t save config.json (' + (configWriteError || configReadError || 'unknown error') + '): nothing changed', agents: agentsSettings() });
+          }
+          resetAgents(); // nothing kept under the old settings outlives them
+          console.log('[nightglass] agents settings: ' + Object.keys(patch).map((k) => k + ' ' + (patch[k] ? 'on' : 'off')).join(', '));
+          reply(200, { ok: true, agents: agentsSettings() });
+        });
         return;
       }
       if (route === '/api/statusline') {
@@ -14665,7 +15581,8 @@ function startServer(port, host, opts) {
             'Content-Disposition': 'attachment; filename="' + BRAND_SLUG + '-export-' + stamp + '.json"',
             'Cache-Control': 'no-store',
           });
-          res.end(JSON.stringify(payload, null, 2));
+          // Live state is no usage data: not in a download (a phone can make one too).
+          res.end(JSON.stringify(Object.assign({}, payload, { agents: undefined }), null, 2));
           return;
         }
         const periodKey = q.get('period') || '';
@@ -17180,6 +18097,7 @@ module.exports = {
   discordProviderArt, discordAntigravityArt, DISCORD_DEFAULT_CODEX_ART, DISCORD_DEFAULT_ANTIGRAVITY_ART,
   festiveSeason, discordFestiveActive, discordIdleArt, discordImageDefaults, DISCORD_FESTIVE_ART_BASE, DISCORD_FESTIVE_PINNED, PHONE_EDIT_ROUTES,
   DISCORD_FESTIVE_CLAUDE_ART, DISCORD_FESTIVE_CODEX_ART, DISCORD_FESTIVE_ANTIGRAVITY_ART, DISCORD_FESTIVE_IDLE_ART,
+  redactAgentText, redactAgentCommand, agentFileName, agentToolInfo, agentActionLabel, agentProject, agentModelName,
   readLines, parseFile, parseEffortArgs, parseEffortStdout, mergeModes, annotateModes, discordIpcCandidates,
   fmtMoney, parseEcbXml, currencyInfo, usableCurrency, statusLineToolName, statusLineScriptToken, statusLineForwardsToUs, newLoginLatch, loginLatchHolds,
   sqliteOpen, sqliteTable, pbFields, parseAntigravityFile, antigravityModel,

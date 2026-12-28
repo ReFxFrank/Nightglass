@@ -1,0 +1,398 @@
+#!/bin/bash
+# Agents (every live session on its own): GET /api/agents + its settings.
+#  A  off by default: nothing is read, the summary carries only the switches
+#  B  the settings route: X-Pulse, booleans only, written and read back
+#  C  one row per live session, each with its own state, "since" and source;
+#     the same states payload.agentState is made of
+#  D  what an agent is doing: a kind of work and at most a file's base name
+#  E  incremental reading: an append, a half-written line, a rewritten file and
+#     a turn that began far back in a big file all give the full parse's answer
+#  F  resumed sessions, crashed leftovers, malformed and odd registry files
+#  G  privacy: planted secrets, paths, prompts and replies never reach the
+#     default response, the log or the data folder
+#  H  commands + replies opt-in: shown, redacted, capped; gone when off again
+#  I  stream-safe: no real name in any field, stable labels, wins over H
+#  J  guards: foreign Host, no GET on the settings, never on a paired phone
+#  K  unit: the redactor (and its speed on hostile text), base names, labels,
+#     project of a worktree
+#  L  what the review found: turn start, effort after a model switch, a rollout
+#     still being created, a big fork, a locked file, an old rollout resumed
+# Ports: 5201 (server) + 5202 (phone listener).
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+for v in $(compgen -e | grep -E '^(NIGHTGLASS|BURNGLASS|PULSE)_'); do unset "$v"; done
+unset CLAUDE_DIR CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_CLI_HOME
+mkdir -p "$TMP/prof/roaming/Claude/claude-code-sessions" "$TMP/prof/local"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) T=$(cygpath -m "$TMP") ;; *) T=$TMP ;; esac
+export HOME=$T/prof USERPROFILE=$T/prof APPDATA=$T/prof/roaming LOCALAPPDATA=$T/prof/local
+export CLAUDE_DIR=$T/claude CODEX_DIR=$T/codex GEMINI_DIR=$T/none/g ANTIGRAVITY_DIR=$T/antigravity
+export CONTINUE_DIR=$T/none/c CLINE_DIR=$T/none/cl ROO_DIR=$T/none/r BURNGLASS_HOME=$T/home
+cat > "$TMP/t.js" <<'JS'
+const fs = require('fs'), path = require('path'), os = require('os'), http = require('http'), cp = require('child_process');
+const [ROOT, T] = process.argv.slice(2);
+const PORT = 5201, PPORT = 5202;
+const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+if (!same(os.homedir(), T + '/prof')) { console.log('FAIL  os.homedir() is not the fake home: refusing to run'); process.exit(1); }
+let failed = 0;
+const ok = (c, m, extra) => { console.log((c ? 'PASS  ' : 'FAIL  ') + m + (c || extra === undefined ? '' : '  -> ' + JSON.stringify(extra))); if (!c) failed = 1; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const CL = T + '/claude', CX = T + '/codex', HM = T + '/home', AG = T + '/antigravity';
+const now0 = Date.now();
+const iso = (s) => new Date(Date.now() - s * 1000).toISOString();
+const day = (() => { const d = new Date(); return d.getFullYear() + '/' + String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0'); })();
+for (const d of [CL + '/sessions', CL + '/projects/alpha', CL + '/projects/beta', CX + '/sessions/' + day, HM, AG + '/conversations']) fs.mkdirSync(d, { recursive: true });
+
+// ---- request helpers ----
+const req = (p, o = {}) => new Promise((done) => {
+  const r = http.request({ host: '127.0.0.1', port: o.port || PORT, path: p, method: o.method || 'GET', headers: Object.assign({}, o.body ? { 'Content-Type': 'application/json' } : {}, o.headers) }, (x) => {
+    let b = ''; x.setEncoding('utf8'); x.on('data', (d) => { b += d; }).on('end', () => { let j = null; try { j = JSON.parse(b); } catch (_) {} done({ code: x.statusCode, text: b, j, headers: x.headers }); });
+  });
+  r.on('error', (e) => done({ code: 0, text: e.message, j: null }));
+  r.end(o.body ? JSON.stringify(o.body) : undefined);
+});
+const set = (body) => req('/api/agents/settings', { method: 'POST', headers: { 'X-Pulse': '1' }, body });
+// polled until the server has read as far back as it wants to
+const agents = async () => { for (let i = 0; ; i++) { const j = (await req('/api/agents')).j; if (!j || j.complete || i > 200) return j; await sleep(10); } };
+const conf = () => { try { return JSON.parse(fs.readFileSync(HM + '/config.json', 'utf8')); } catch (_) { return {}; } };
+
+// ---- fixture ----
+const SECRET = 'sk-ant-api03-PLANTED9secret8VALUE7abcdefghij';
+const PROMPT = 'PLANTEDPROMPT please rotate the billing key';
+const REPLY = 'PLANTEDREPLY the password=hunter2zebra is stored in C:\\work\\alpha\\private\\notes.txt';
+const usage = { input_tokens: 100, output_tokens: 50 };
+let n = 0;
+const base = (s, sid, cwd) => ({ timestamp: iso(s), sessionId: sid, cwd, version: '2.1.354' });
+const prompt = (s, sid, cwd, t = PROMPT) => ({ type: 'user', ...base(s, sid, cwd), message: { role: 'user', content: t } });
+const asst = (s, sid, cwd, content, stop) => ({ type: 'assistant', ...base(s, sid, cwd), effort: 'high', requestId: 'r' + (++n), message: { id: 'm' + n, model: 'claude-opus-5-6', stop_reason: stop, usage, content } });
+const tool = (s, sid, cwd, id, name, input = {}) => asst(s, sid, cwd, [{ type: 'tool_use', id, name, input }], 'tool_use');
+const result = (s, sid, cwd, id) => ({ type: 'user', ...base(s, sid, cwd), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'PLANTEDRESULT ' + SECRET }] } });
+const reply = (s, sid, cwd, t = REPLY) => asst(s, sid, cwd, [{ type: 'text', text: t }], 'end_turn');
+const lines = (a) => a.map((x) => JSON.stringify(x)).join('\n') + '\n';
+const tf = (proj, sid) => CL + '/projects/' + proj + '/' + sid + '.jsonl';
+const put = (proj, sid, a) => fs.writeFileSync(tf(proj, sid), lines(a));
+const add = (proj, sid, a) => fs.appendFileSync(tf(proj, sid), lines(a));
+const keep = [];
+const keeper = () => new Promise((r) => { const c = cp.spawn(process.execPath, ['-e', 'console.log(1);setInterval(()=>{},1e9)'], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }); keep.push(c); c.stdout.once('data', () => r(c.pid)); });
+const reg = (pid, sid, status, extra, ageSec) => {
+  const f = CL + '/sessions/' + pid + '.json';
+  fs.writeFileSync(f, JSON.stringify(Object.assign({ pid, sessionId: sid, status }, extra)));
+  if (ageSec) { const t = Date.now() / 1000 - ageSec; fs.utimesSync(f, t, t); }
+};
+const rollout = (id, meta, ev) => fs.writeFileSync(CX + '/sessions/' + day + '/rollout-' + id + '.jsonl',
+  lines([{ timestamp: iso(100), type: 'session_meta', payload: Object.assign({ id, session_id: id, cwd: '/work/gamma', source: 'cli', cli_version: '0.178.0' }, meta) }].concat(ev)));
+const ev = (s, type, payload) => ({ timestamp: iso(s), type, payload });
+
+let S = null, slog = '';
+const cleanup = () => { for (const c of keep) try { c.kill(); } catch (_) {} if (S) try { S.kill(); } catch (_) {} };
+process.on('exit', cleanup);
+process.on('uncaughtException', (e) => { console.log('FAIL  ' + (e.stack || e)); process.exit(1); });
+process.on('unhandledRejection', (e) => { console.log('FAIL  ' + ((e && e.stack) || e)); process.exit(1); });
+async function start() {
+  for (const p of [PORT, PPORT]) if ((await req('/', { port: p })).code) { console.log('FAIL  port ' + p + ' is busy'); process.exit(1); }
+  S = cp.spawn(process.execPath, [ROOT + '/server.js', '--port', String(PORT), '--no-open', '--no-update-check'],
+    { env: Object.assign({}, process.env, { BURNGLASS_AGENTS_MEMO_MS: '0', BURNGLASS_SUMMARY_MEMO_MS: '0', BURNGLASS_LIVE_STATE_MEMO_MS: '0', BURNGLASS_IMAGE_CHECK: 'off',
+      BURNGLASS_NO_STRIP_SPAWN: '1', BURNGLASS_NO_TRAY_SPAWN: '1', BURNGLASS_STARTUP_STUB: T + '/startup.json', BURNGLASS_PHONE_HOST: '127.0.0.1', BURNGLASS_PHONE_PORT: String(PPORT) }), windowsHide: true });
+  S.stdout.on('data', (d) => { slog += d; }); S.stderr.on('data', (d) => { slog += d; });
+  for (let i = 0; i < 100; i++) { if ((await req('/api/health')).code === 200) return; await sleep(100); }
+  console.log('FAIL  server did not start\n' + slog); process.exit(1);
+}
+
+(async () => {
+  const P = []; for (let i = 0; i < 7; i++) P.push(await keeper());
+  await sleep(50);
+  const A = 'C:\\work\\alpha', B = '/work/beta';
+  // a1 working on a file, a2 asks, a3 waits for a permission, a4 thinking, b1 idle, b2 with helpers
+  put('alpha', 'sess-a1', [prompt(60, 'sess-a1', A), tool(20, 'sess-a1', A, 't1', 'Edit', { file_path: A + '\\private\\server.js', old_string: SECRET, new_string: 'x' })]);
+  put('alpha', 'sess-a2', [prompt(60, 'sess-a2', A), tool(30, 'sess-a2', A, 't2', 'AskUserQuestion', { questions: [{ question: 'PLANTEDQUESTION?' }] })]);
+  put('alpha', 'sess-a3', [prompt(60, 'sess-a3', A), tool(25, 'sess-a3', A, 't3', 'Bash', { command: 'curl -H "Authorization: Bearer ' + SECRET + '" https://x.test/?k=1', description: 'PLANTEDDESC' })]);
+  put('alpha', 'sess-a4', [prompt(60, 'sess-a4', A), tool(40, 'sess-a4', A, 't4', 'Read', { file_path: A + '\\a.js' }), result(12, 'sess-a4', A, 't4')]);
+  put('beta', 'sess-b1', [prompt(600, 'sess-b1', B), reply(500, 'sess-b1', B)]);
+  put('beta', 'sess-b2', [prompt(60, 'sess-b2', B), tool(50, 'sess-b2', B, 't5', 'Agent', { prompt: 'PLANTEDHELPER', description: 'PLANTEDDESC' })]);
+  fs.mkdirSync(CL + '/projects/beta/sess-b2/subagents', { recursive: true });
+  for (const k of ['x', 'y']) fs.writeFileSync(CL + '/projects/beta/sess-b2/subagents/agent-' + k + '.jsonl', lines([Object.assign(reply(3, 'sess-b2', B), { isSidechain: true })]));
+  const said = Date.now() - 9000;
+  reg(P[0], 'sess-a1', 'busy', { cwd: A }); reg(P[1], 'sess-a2', 'waiting', { cwd: A }); reg(P[2], 'sess-a3', 'waiting', { cwd: A, statusUpdatedAt: said });
+  reg(P[3], 'sess-a4', 'busy', { cwd: A }); reg(P[4], 'sess-b1', 'idle', { cwd: B }); reg(P[5], 'sess-b2', 'busy', { cwd: B });
+  rollout('cx-1', {}, [ev(50, 'turn_context', { model: 'gpt-6.2-sol', effort: 'xhigh' }), ev(49, 'event_msg', { type: 'task_started' }), ev(48, 'event_msg', { type: 'user_message', message: PROMPT }),
+    ev(15, 'response_item', { type: 'custom_tool_call', name: 'apply_patch', call_id: 'c1', input: '*** Begin Patch\n*** Update File: src/private/app.py\n+' + SECRET + '\n*** Add File: src/b.py\n+1\n*** End Patch' })]);
+  rollout('cx-2', { cwd: '/work/delta' }, [ev(50, 'turn_context', { model: 'gpt-6.2-sol', effort: 'high' }), ev(49, 'event_msg', { type: 'task_started' }),
+    ev(10, 'response_item', { type: 'function_call', name: 'request_user_input', call_id: 'c2', arguments: '{"q":"PLANTEDQUESTION"}' })]);
+  rollout('cx-1-child', { session_id: 'cx-1', parent_thread_id: 'cx-1' }, [ev(9, 'event_msg', { type: 'task_started' })]);
+  fs.writeFileSync(T + '/prof/roaming/Claude/claude-code-sessions/x.json', JSON.stringify([{ sessionId: 'sess-a1', title: 'Fix the login page' }]));
+  if (process.platform !== 'win32') { // the desktop store's other homes
+    for (const d of ['/prof/.config/Claude/claude-code-sessions', '/prof/Library/Application Support/Claude/claude-code-sessions']) { fs.mkdirSync(T + d, { recursive: true }); fs.copyFileSync(T + '/prof/roaming/Claude/claude-code-sessions/x.json', T + d + '/x.json'); }
+  }
+  await start();
+
+  // ---- A ----
+  let r = await req('/api/agents');
+  ok(r.code === 200 && r.j.enabled === false && r.j.agents.length === 0 && r.j.counts === null, 'A: off by default: 200, enabled false, no agents', r.j);
+  let sum = (await req('/api/summary')).j;
+  ok(sum.agents && sum.agents.enabled === false && sum.agents.counts === null, 'A: the summary says it is off, no counts', sum.agents);
+  // ---- B ----
+  ok((await req('/api/agents/settings', { method: 'POST', body: { enabled: true } })).code === 403 && conf().agents === undefined, 'B: no X-Pulse header: 403, nothing written');
+  ok((await req('/api/agents/settings', { headers: { 'X-Pulse': '1' } })).code === 403, 'B: GET on the settings route: 403');
+  for (const b of [{ enabled: 'yes' }, { streamSafe: 1 }, {}, { other: true }]) ok((await set(b)).code === 400, 'B: refused: ' + JSON.stringify(b));
+  r = await set({ enabled: true });
+  ok(r.code === 200 && r.j.ok && r.j.agents.enabled === true && conf().agents === true, 'B: on: saved in config.json', r.j);
+
+  // ---- C ----
+  let d = await agents();
+  const by = (list) => Object.fromEntries(list.map((a) => [a.shortId, a]));
+  let m = by(d.agents);
+  ok(d.enabled && d.agents.length === 8, 'C: eight live sessions, eight rows', d.agents.map((a) => a.shortId + ':' + a.state));
+  const st = (k) => (m[k] ? m[k].state : null);
+  ok(st('sess-a1') === 'working' && st('sess-a2') === 'waiting' && st('sess-a3') === 'waiting' && st('sess-a4') === 'thinking' && st('sess-b1') === 'idle' && st('sess-b2') === 'working', 'C: each Claude session has its own state');
+  ok(st('cx-1') === 'working' && st('cx-2') === 'waiting' && m['cx-1'].provider === 'codex' && m['cx-1'].source === 'transcript' && m['sess-a1'].source === 'claude-status', 'C: Codex: a patch = working, a question = waiting');
+  ok(d.counts.waiting === 3 && d.counts.working === 3 && d.counts.thinking === 1 && d.counts.idle === 1 && d.counts.total === 8, 'C: counts', d.counts);
+  ok(d.agents.map((a) => a.state).join() === 'waiting,waiting,waiting,working,working,working,thinking,idle', 'C: waiting first, idle last');
+  const near = (t, s) => t && Math.abs(Date.now() - t - s * 1000) < 9000;
+  ok(near(m['sess-a1'].since, 20) && near(m['sess-a2'].since, 30) && near(m['sess-a4'].since, 12) && near(m['sess-b1'].since, 500) && near(m['cx-2'].since, 10), 'C: "since" comes from the log line the state began with');
+  ok(m['sess-a3'].since === said, 'C: a permission prompt: since = Claude Code\'s own status time', m['sess-a3'].since);
+  ok(near(m['sess-a1'].turnSince, 60) && m['sess-b1'].turnSince === null, 'C: the turn\'s start while it runs, null when idle');
+  ok(m['sess-a2'].waitingFor === 'question' && m['sess-a3'].waitingFor === 'permission' && m['cx-2'].waitingFor === 'question' && m['sess-a1'].waitingFor === null, 'C: what it waits for');
+  ok(m['sess-a1'].model === 'claude-opus-5-6' && m['sess-a1'].effort === 'high' && m['cx-1'].model === 'gpt-6.2-sol' && m['cx-1'].effort === 'xhigh', 'C: model and effort');
+  ok(m['sess-b2'].subagents === 2 && m['cx-1'].subagents === 1 && m['sess-a1'].subagents === 0, 'C: helpers per session', [m['sess-b2'].subagents, m['cx-1'].subagents]);
+  ok(m['sess-a1'].project.name === 'alpha' && m['sess-b1'].project.name === 'beta' && m['cx-1'].project.name === 'gamma' && m['sess-a1'].project.id === m['sess-a2'].project.id && m['sess-a1'].project.id !== m['sess-b1'].project.id, 'C: projects: same folder, same id');
+  ok(m['sess-a1'].title === 'Fix the login page' && m['sess-a2'].title === null, 'C: a Claude Desktop title when there is one, never the first prompt');
+  const ids = d.agents.map((a) => a.id);
+  ok(new Set(ids).size === 8 && ids.every((i) => /^[0-9a-f]{12}$/.test(i)) && (await agents()).agents.map((a) => a.id).join() === ids.join(), 'C: ids are unique and stay the same, in the same order');
+  sum = (await req('/api/summary')).j;
+  ok(sum.agentState.state === 'waiting' && sum.agentState.sessions === 8 && sum.agentState.subagents === 3 && JSON.stringify(sum.agents.counts) === JSON.stringify(d.counts), 'C: payload.agentState and the summary\'s counts agree', [sum.agentState, sum.agents]);
+  m = by((await agents()).agents);
+  ok(m['sess-a1'].usage && m['sess-a1'].usage.tokens === 150 && m['sess-a1'].usage.cost > 0 && m['sess-a1'].usage.asOf <= Date.now() && m['sess-a1'].ultracode === false, 'C: tokens and spend from the last full parse, with its time', m['sess-a1'].usage);
+
+  // ---- D ----
+  ok(m['sess-a1'].action.label === 'Editing server.js' && m['sess-a1'].action.file === 'server.js' && m['sess-a3'].action.label === 'Running a command', 'D: "Editing server.js", "Running a command"', m['sess-a1'].action);
+  ok(m['cx-1'].action.label === 'Editing app.py + 1 more' && m['sess-b2'].action.kind === 'helper' && m['sess-a4'].action === null && m['sess-b1'].action === null, 'D: a Codex patch names its first file; nothing while thinking or idle', m['cx-1'].action);
+
+  // ---- E ----
+  const one = async (sid) => by((await agents()).agents)[sid.slice(0, 8)];
+  add('alpha', 'sess-a1', [result(1, 'sess-a1', A, 't1')]);
+  let a = await one('sess-a1');
+  ok(a.state === 'thinking' && a.action === null, 'E: an appended result: thinking', a.state);
+  const half = JSON.stringify(tool(0, 'sess-a1', A, 't6', 'Write', { file_path: A + '\\new file.md' }));
+  fs.appendFileSync(tf('alpha', 'sess-a1'), half.slice(0, 80));
+  ok((await one('sess-a1')).state === 'thinking', 'E: half a line changes nothing');
+  fs.appendFileSync(tf('alpha', 'sess-a1'), half.slice(80));
+  a = await one('sess-a1');
+  ok(a.state === 'working' && a.action.label === 'Writing new file.md', 'E: the rest of it, still without a newline: counted', a.action);
+  fs.appendFileSync(tf('alpha', 'sess-a1'), '\nnot json\n{"type":"assistant"\n' + lines([result(0, 'sess-a1', A, 't6')]));
+  ok((await one('sess-a1')).state === 'thinking', 'E: garbage lines are skipped');
+  put('alpha', 'sess-a1', [prompt(9, 'sess-a1', A), ...Array.from({ length: 8 }, (_, i) => [tool(8, 'sess-a1', A, 'z' + i, 'Read', { file_path: '/q/pad' + i + '.js' }), result(7, 'sess-a1', A, 'z' + i)]).flat(), tool(5, 'sess-a1', A, 't7', 'Grep', { pattern: 'PLANTEDPATTERN' })]);
+  a = await one('sess-a1');
+  ok(a.state === 'working' && a.action.label === 'Searching files', 'E: a rewritten, longer file is read afresh', a.action);
+  put('alpha', 'sess-a1', [prompt(3, 'sess-a1', A)]);
+  ok((await one('sess-a1')).state === 'thinking', 'E: a rewritten, shorter file is read afresh');
+  // A long turn: 12 MB of work after the prompt, one call open since the start of the window
+  const pad = 'p'.repeat(20000), big = [prompt(900, 'sess-a1', A)];
+  for (let i = 0; i < 300; i++) big.push(tool(800, 'sess-a1', A, 'b' + i, 'Read', { file_path: '/x/f' + i + '.js', pad }), Object.assign(result(799, 'sess-a1', A, 'b' + i), { pad }));
+  big.push(tool(6, 'sess-a1', A, 'last', 'NotebookEdit', { notebook_path: '/x/y/plan.ipynb' }));
+  put('alpha', 'sess-a1', big);
+  a = await one('sess-a1');
+  ok(fs.statSync(tf('alpha', 'sess-a1')).size > 11e6 && a.state === 'working' && a.action.label === 'Editing plan.ipynb' && a.action.more === 0 && a.project.name === 'alpha', 'E: a 12 MB turn: the open call, no leftovers', a);
+  let t0 = Date.now(); for (let i = 0; i < 10; i++) { add('alpha', 'sess-a1', [result(0, 'sess-a1', A, 'last')]); await agents(); }
+  ok((Date.now() - t0) / 10 < 250, 'E: growing by a line does not re-read it (' + Math.round((Date.now() - t0) / 10) + ' ms a poll)');
+  // The same files through the full parse
+  sum = (await req('/api/summary')).j; d = await agents();
+  ok(JSON.stringify(sum.agents.counts) === JSON.stringify(d.counts), 'E: after all that the full parse still agrees', [sum.agents.counts, d.counts]);
+  rollout('cx-fork', { cwd: '/work/gamma', forked_from_id: 'cx-0' }, [ev(9, 'session_meta', { id: 'cx-0' }), ev(9, 'event_msg', { type: 'task_started' }), ev(9, 'response_item', { type: 'function_call', name: 'shell', call_id: 'old', arguments: '{}' }),
+    ev(8, 'event_msg', { type: 'thread_settings_applied', thread_id: 'cx-fork', thread_settings: {} }), ev(7, 'turn_context', { model: 'gpt-6.2-sol' }), ev(7, 'event_msg', { type: 'task_started' }), ev(2, 'event_msg', { type: 'task_complete' })]);
+  d = await agents(); sum = (await req('/api/summary')).j;
+  ok(by(d.agents)['cx-fork'].state === 'idle' && d.counts.idle === sum.agents.counts.idle, 'E: a new Codex fork shows at once; its parent\'s open call is not its own');
+  fs.unlinkSync(CX + '/sessions/' + day + '/rollout-cx-fork.jsonl');
+  put('beta', 'sess-new', [prompt(1, 'sess-new', B)]); reg(P[6], 'sess-new', 'busy', { cwd: B });
+  ok((await one('sess-new')).state === 'thinking', 'E: a session newer than the file listing shows at once');
+  fs.unlinkSync(CL + '/sessions/' + P[6] + '.json');
+  ok((await one('sess-new')) === undefined, 'E: a session that ended is gone');
+
+  // ---- L ----
+  const S1 = 3600, only = async (sid, recs, status, extra) => { put('beta', sid, recs); reg(P[6], sid, status, Object.assign({ cwd: B }, extra)); const x = by((await agents()).agents)[sid.slice(0, 8)]; fs.unlinkSync(CL + '/sessions/' + P[6] + '.json'); fs.unlinkSync(tf('beta', sid)); return x; };
+  a = await only('sess-l1', [prompt(5 * S1, 'sess-l1', B), reply(4.9 * S1, 'sess-l1', B), { type: 'user', ...base(20, 'sess-l1', B), message: { role: 'user', content: '<command-name>/review</command-name><command-message>review</command-message>' } }, { type: 'user', isMeta: true, ...base(20, 'sess-l1', B), message: { role: 'user', content: 'body' } }, tool(5, 'sess-l1', B, 'l1', 'Read', { file_path: '/a/b.js' })], 'busy');
+  ok(near(a.turnSince, 20), 'L: a turn opened by a slash command starts there, not at an older prompt', (Date.now() - a.turnSince) / 1000);
+  a = await only('sess-l2', [prompt(25 * S1, 'sess-l2', B), tool(24.9 * S1, 'sess-l2', B, 'l2', 'Bash', { command: 'x' }), prompt(20, 'sess-l2', B)], 'busy');
+  ok(a.turnSince === null && a.state === 'thinking', 'L: a killed session resumed the next day: not the old turn\'s start', a.turnSince);
+  const cmdRec = (s, sid, c) => ({ type: 'user', ...base(s, sid, B), message: { role: 'user', content: c } });
+  a = await only('sess-m1', [prompt(900, 'sess-m1', B), tool(100, 'sess-m1', B, 'm1', 'Read', { file_path: '/a' }), result(60, 'sess-m1', B, 'm1'), cmdRec(50, 'sess-m1', '<command-name>/effort</command-name><command-args>max</command-args>'), cmdRec(50, 'sess-m1', '<local-command-stdout>Set effort level to max</local-command-stdout>'), tool(20, 'sess-m1', B, 'm2', 'Read', { file_path: '/a' })], 'busy');
+  ok(near(a.turnSince, 900), 'L: /effort during a turn does not restart it', a.turnSince && (Date.now() - a.turnSince) / 1000);
+  a = await only('sess-m2', [prompt(5 * S1, 'sess-m2', B), reply(4.9 * S1, 'sess-m2', B), cmdRec(4 * S1, 'sess-m2', '<command-name>/effort</command-name><command-args>high</command-args>'), cmdRec(4 * S1, 'sess-m2', '<local-command-stdout>Set effort level to high</local-command-stdout>'), Object.assign(cmdRec(20, 'sess-m2', 'loop'), { isMeta: true }), tool(5, 'sess-m2', B, 'm3', 'Read', { file_path: '/a' })], 'busy');
+  ok(a.turnSince === null, 'L: a turn nothing dates: null, not an old command', a.turnSince && (Date.now() - a.turnSince) / 1000);
+  a = await only('sess-m4', [prompt(1500, 'sess-m4', B), tool(1400, 'sess-m4', B, 'm4', 'Bash', { command: 'x' }), prompt(30, 'sess-m4', B), result(20, 'sess-m4', B, 'm4'), tool(5, 'sess-m4', B, 'm5', 'Read', { file_path: '/a' })], 'busy');
+  ok(a.turnSince === null, 'L: a prompt sent into a running call is not the start of the turn', a.turnSince);
+  put('beta', 'sess-m6', [prompt(60, 'sess-m6', B), reply(50, 'sess-m6', B)]); fs.mkdirSync(CL + '/projects/beta/sess-m6/subagents', { recursive: true });
+  fs.writeFileSync(CL + '/projects/beta/sess-m6/subagents/agent-1.jsonl', lines([Object.assign(result(4, 'sess-m6', B, 'h'), { isSidechain: true, pad: 'p'.repeat(300000) })])); reg(P[6], 'sess-m6', 'idle', { cwd: B });
+  a = await one('sess-m6'); ok(a.state === 'working' && a.subagents === 1, 'L: a helper whose last line is 300 KB long still counts', [a.state, a.subagents]);
+  fs.rmSync(CL + '/projects/beta/sess-m6', { recursive: true }); fs.unlinkSync(tf('beta', 'sess-m6')); fs.unlinkSync(CL + '/sessions/' + P[6] + '.json');
+  fs.mkdirSync(CL + '/projects/omega'); put('omega', 'sess-m7', [Object.assign(tool(4000, 'sess-m7', B, 'q', 'Read', {}), { pad: 'p'.repeat(5e6) }), ...Array.from({ length: 900 }, () => Object.assign(tool(3900, 'sess-m7', B, 'q' + (++n), 'Read', {}), { pad: 'p'.repeat(20000) }))]);
+  reg(P[6], 'sess-m7', 'busy', { cwd: B }); await req('/api/agents'); fs.unlinkSync(CL + '/sessions/' + P[6] + '.json'); await agents();
+  let moved = true; try { fs.renameSync(CL + '/projects/omega', CL + '/projects/omega2'); } catch (_) { moved = false; }
+  ok(moved, 'L: a session that ends while its log is still being read leaves no file open'); fs.rmSync(CL + '/projects/' + (moved ? 'omega2' : 'omega'), { recursive: true });
+  a = await only('sess-l3', [prompt(3 * S1, 'sess-l3', B), reply(2.9 * S1, 'sess-l3', B)], 'busy');
+  ok(a.turnSince === null, 'L: a turn that ended has no start', a.turnSince);
+  const fill = []; for (let i = 0; i < 30; i++) fill.push(tool(3000, 'sess-l4', B, 'f' + i, 'Read', { file_path: '/x', pad: 'p'.repeat(20000) }), result(2999, 'sess-l4', B, 'f' + i));
+  a = await only('sess-l4', [prompt(S1, 'sess-l4', B), ...fill, { type: 'system', subtype: 'compact_boundary', ...base(600, 'sess-l4', B) }, Object.assign(prompt(600, 'sess-l4', B, 'summary'), { isCompactSummary: true }), tool(5, 'sess-l4', B, 'l4', 'Read', { file_path: '/a/b.js' })], 'busy');
+  ok(near(a.turnSince, S1), 'L: a compaction in the read window is not the start of the turn', a.turnSince && (Date.now() - a.turnSince) / 1000);
+  const haiku = asst(5, 'sess-l5', B, [{ type: 'text', text: 'x' }], 'end_turn'); haiku.message.model = 'claude-haiku-4-5'; delete haiku.effort;
+  a = await only('sess-l5', [prompt(60, 'sess-l5', B), reply(50, 'sess-l5', B), prompt(9, 'sess-l5', B), haiku], 'idle');
+  ok(a.model === 'claude-haiku-4-5' && a.effort === null, 'L: the previous model\'s effort is not shown for the next model', [a.model, a.effort]);
+  a = await only('sess-l6', [prompt(3 * S1, 'sess-l6', B), reply(2.9 * S1, 'sess-l6', B), { type: 'user', ...base(3 * S1 - 900, 'sess-l6', B), message: { role: 'user', content: '<command-name>/effort</command-name><command-args>high</command-args>' } }], 'busy', { statusUpdatedAt: said });
+  ok(a.since === said || a.since === null, 'L: "since" is not the time of an old command', a.since && (Date.now() - a.since) / 1000);
+  a = await only('sess-l7', [prompt(9, 'sess-l7', B)], 'busy');
+  ok(a.ultracode === null && a.usage === null, 'L: ultracode and spend are unknown before a full parse', a.ultracode);
+  put('alpha', 'sess-l8', [prompt(9000, 'sess-l8', A), reply(8999, 'sess-l8', A)]); { const o = Date.now() / 1000 - 8999; fs.utimesSync(tf('alpha', 'sess-l8'), o, o); }
+  a = await only('sess-l8', [prompt(60, 'sess-l8', B), tool(50, 'sess-l8', B, 'l8', 'AskUserQuestion', {})], 'waiting');
+  ok(a.waitingFor === 'question', 'L: one session in two folders: the newer file counts', a); fs.unlinkSync(tf('alpha', 'sess-l8'));
+  const rf = CX + '/sessions/' + day + '/rollout-cx-late.jsonl', metaLine = JSON.stringify({ timestamp: iso(9), type: 'session_meta', payload: { id: 'cx-late', session_id: 'cx-late', cwd: '/work/late', source: 'cli', cli_version: '0.178.0', base: 'q'.repeat(9000) } });
+  fs.writeFileSync(rf, ''); await agents(); fs.appendFileSync(rf, metaLine.slice(0, 4000)); await agents();
+  fs.appendFileSync(rf, metaLine.slice(4000) + '\n' + lines([ev(8, 'turn_context', { model: 'gpt-6.2-sol' }), ev(8, 'event_msg', { type: 'task_started' }), ev(5, 'response_item', { type: 'function_call', name: 'shell', call_id: 'k', arguments: '{}' })]));
+  a = by((await agents()).agents)['cx-late'];
+  ok(a && a.state === 'working' && a.project.name === 'late', 'L: a rollout first seen while it was being created gets its row', a);
+  fs.unlinkSync(rf);
+  const bf = CX + '/sessions/' + day + '/rollout-cx-big.jsonl', at0 = iso(6), copy = [];
+  for (let i = 0; i < 40; i++) copy.push({ timestamp: at0, type: 'response_item', payload: { type: 'function_call', name: 'shell', call_id: 'o' + i, arguments: JSON.stringify({ pad: 'p'.repeat(12000) }) } });
+  fs.writeFileSync(bf, lines([{ timestamp: at0, type: 'session_meta', payload: { id: 'cx-big', session_id: 'cx-big', cwd: '/work/gamma', source: 'cli', cli_version: '0.178.0', forked_from_id: 'cx-0' } }, { timestamp: at0, type: 'event_msg', payload: { type: 'task_started' } }, ...copy, { timestamp: at0, type: 'event_msg', payload: { type: 'thread_settings_applied', thread_id: 'cx-big', thread_settings: {} } }]));
+  a = by((await agents()).agents)['cx-big'];
+  ok(!a || a.state === 'idle', 'L: a big fork does not take over its parent\'s running call', a); fs.unlinkSync(bf);
+  const od = CX + '/sessions/2020/01/02', of = od + '/rollout-cx-old.jsonl'; fs.mkdirSync(od, { recursive: true });
+  fs.writeFileSync(of, lines([{ timestamp: iso(9e5), type: 'session_meta', payload: { id: 'cx-old', session_id: 'cx-old', cwd: '/work/old', source: 'cli', cli_version: '0.178.0' } }])); { const o = Date.now() / 1000 - 9e5; fs.utimesSync(of, o, o); }
+  await sleep(1100); await agents(); await sleep(300); await agents();
+  fs.appendFileSync(of, lines([ev(1, 'event_msg', { type: 'task_started' })])); t0 = Date.now(); a = null;
+  while (!a && Date.now() - t0 < 5000) { a = by((await agents()).agents)['cx-old']; if (!a) await sleep(100); }
+  ok(a && Date.now() - t0 < 2000, 'L: an old rollout that is resumed shows within 2 s (' + (Date.now() - t0) + ' ms)'); fs.unlinkSync(of);
+  d = await agents(); ok(d.complete === true && d.agents.length === 8, 'L: complete once every folder has been listed', [d.complete, d.agents.length]);
+
+  // ---- F ----
+  reg(1, 'sess-b1', 'waiting', { cwd: B }, 300); // pid 1 / a leftover sharing the session id, older than the live one
+  d = await agents();
+  ok(d.agents.filter((x) => x.shortId === 'sess-b1').length === 1 && by(d.agents)['sess-b1'].state === 'idle', 'F: a crashed process\'s leftover and the resumed session are one row, the newest wins');
+  try { fs.unlinkSync(CL + '/sessions/1.json'); } catch (_) {}
+  reg(2147480000, 'sess-dead', 'waiting'); // no such process
+  fs.writeFileSync(CL + '/sessions/' + P[6] + '.json', '{"pid":');
+  fs.writeFileSync(CL + '/sessions/notes.json', '{"sessionId":"sess-x","status":"waiting"}');
+  fs.writeFileSync(CL + '/sessions/' + P[6] + '.abc.key', 'PLANTEDKEY');
+  d = await agents();
+  ok(d.agents.length === 8 && !d.agents.some((x) => /dead|sess-x/.test(x.shortId)), 'F: a dead process, half a file and foreign files are ignored', d.agents.length);
+  for (const bad of [{ status: 5 }, { status: 'dancing', sessionId: 'q' }, [], 'x', null]) {
+    fs.writeFileSync(CL + '/sessions/' + P[6] + '.json', JSON.stringify(bad));
+    ok((await agents()).agents.length === 8, 'F: a changed format is ignored: ' + JSON.stringify(bad));
+  }
+  reg(P[6], '../../../../secret', 'waiting', { cwd: 42, statusUpdatedAt: 'soon' });
+  d = await agents(); a = d.agents.find((x) => x.shortId && x.shortId.startsWith('..'));
+  ok(d.agents.length === 9 && a.state === 'waiting' && a.project === null && a.since === null && a.model === null && a.usage === null && a.action === null && a.waitingFor === null && a.ultracode === null, 'F: a session nothing else is known about: null, never a guess', a);
+  reg(P[6], '', 'idle', { cwd: B });
+  d = await agents(); a = d.agents.find((x) => x.shortId === null);
+  ok(a && a.state === 'idle' && a.project.name === 'beta' && /^[0-9a-f]{12}$/.test(a.id), 'F: a record without a session id still gets a row', a);
+  reg(P[6], '__proto__', 'busy', { cwd: '/work/__proto__' });
+  ok((await req('/api/agents')).code === 200 && (await agents()).agents.length === 9, 'F: hostile names do no harm');
+  fs.unlinkSync(CL + '/sessions/' + P[6] + '.json');
+  const regs = fs.readdirSync(CL + '/sessions'); fs.renameSync(CL + '/sessions', CL + '/sessions-away');
+  d = await agents();
+  ok(d.agents.length > 0 && d.agents.filter((x) => x.provider === 'claude').every((x) => x.source === 'transcript'), 'F: no registry at all: the transcripts decide', regs.length);
+  fs.renameSync(CL + '/sessions-away', CL + '/sessions');
+
+  // ---- G ----
+  put('alpha', 'sess-a1', [prompt(60, 'sess-a1', A), tool(20, 'sess-a1', A, 't1', 'Edit', { file_path: A + '\\private\\server.js', old_string: SECRET })]);
+  const planted = /PLANTED|sk-ant|hunter2|x\.test|private|C:\\\\work|\/work\//;
+  r = await req('/api/agents');
+  ok(r.j.agents.length === 8 && !planted.test(r.text), 'G: no secret, path, command, prompt, question or reply in the default response', (planted.exec(r.text) || [])[0]);
+  ok(r.j.agents.every((x) => x.detail === null) && r.j.detail === false, 'G: the detail block is null by default');
+  rollout('cx-x', {}, [ev(9, 'turn_context', { model: 'C:\\Users\\PLANTED\\models\\acme.gguf', effort: 'high<b>PLANTED' }), ev(9, 'event_msg', { type: 'task_started' }),
+    ev(5, 'response_item', { type: 'function_call', name: 'exec_command', call_id: 'x', arguments: JSON.stringify({ cmd: 'grep "*** Update File: x" p ; mysql -pPLANTED prod' }) })]);
+  r = await req('/api/agents'); a = by(r.j.agents)['cx-x'];
+  ok(a.action.label === 'Running a command' && a.action.file === null && !planted.test(r.text), 'G: a command that merely mentions a patch header shows nothing of itself', a.action);
+  ok(a.model === 'acme.gguf' && a.effort === null, 'G: a model id that is a path: its last part; odd effort text: none', [a.model, a.effort]);
+  await set({ streamSafe: true }); r = await req('/api/agents');
+  ok(!/acme|gguf/.test(r.text) && r.j.agents.some((x) => x.model === 'Other model') && r.j.agents.some((x) => x.model === 'claude-opus-5-6'), 'I: stream-safe: a private model name is hidden, public ones stay');
+  await set({ streamSafe: false }); fs.unlinkSync(CX + '/sessions/' + day + '/rollout-cx-x.jsonl');
+  // ---- H ----
+  ok((await set({ detail: true })).j.agents.detail === true, 'H: commands and replies on');
+  r = await req('/api/agents'); m = by(r.j.agents);
+  ok(m['sess-a3'].detail.command === 'curl [rest hidden]', 'H: a command that carries a key: only the program', m['sess-a3'].detail);
+  ok(m['sess-b1'].detail.reply === '[hidden]', 'H: a reply about a password: hidden', m['sess-b1'].detail);
+  ok(!/sk-ant|hunter2|PLANTEDPROMPT|PLANTEDRESULT|PLANTEDQUESTION|PLANTEDDESC|PLANTEDHELPER/.test(r.text), 'H: still no key, prompt, tool result or question');
+  add('beta', 'sess-b1', [reply(1, 'sess-b1', B, 'word '.repeat(500))]);
+  a = await one('sess-b1'); ok(a.detail.reply.length <= 400 && a.detail.reply.endsWith('…'), 'H: cut to 400 characters', a.detail.reply.length);
+  // ---- I ----
+  ok((await set({ streamSafe: true })).j.agents.streamSafe === true, 'I: stream-safe on');
+  r = await req('/api/agents');
+  const real = /alpha|beta|gamma|delta|Fix the login|server\.js|app\.py|sess-|cx-1|cx-2|PLANTED|apply_patch|"Edit"|"Bash"|C:/;
+  ok(r.j.agents.length === 8 && !real.test(r.text), 'I: no real project, title, file, tool or session name anywhere', (real.exec(r.text) || [])[0]);
+  ok(r.j.agents.every((x) => x.detail === null && x.shortId === null && x.worktree === null && /^Agent \d+$/.test(x.title) && /^Project [A-Z]+$/.test(x.project.name)), 'I: neutral labels, and it wins over the commands + replies setting', r.j.agents[0]);
+  ok(r.j.agents.some((x) => x.action && x.action.label === 'Editing a file') && r.j.agents.every((x) => ids.includes(x.id)), 'I: the kind of work stays, and so do the ids');
+  const lab = (l) => l.map((x) => x.id + x.title + x.project.name).sort().join();
+  const l1 = lab(r.j.agents); await set({ streamSafe: false }); await agents(); await set({ streamSafe: true });
+  ok(lab((await agents()).agents) === l1, 'I: the same labels after switching it off and on');
+  sum = await req('/api/summary');
+  ok(sum.j.agents.streamSafe === true && !/alpha|sess-/.test(JSON.stringify(sum.j.agents)), 'I: the summary\'s agents block has no names either');
+  await set({ streamSafe: false, detail: false });
+  r = await req('/api/agents'); ok(!planted.test(r.text) && r.j.agents.every((x) => x.detail === null), 'H: off again: commands and replies are gone at once');
+
+  // ---- J ----
+  ok((await req('/api/agents', { headers: { Host: 'evil.test' } })).code === 403, 'J: a foreign Host is refused (DNS rebinding)');
+  r = await req('/api/phone/enable', { method: 'POST', headers: { 'X-Pulse': '1' } });
+  const code = r.j && r.j.pairing && r.j.pairing.code;
+  const pr = await req('/pair', { port: PPORT, method: 'POST', headers: { 'X-Pulse': '1' }, body: { code } });
+  const cookie = String((pr.headers && pr.headers['set-cookie']) || '').split(';')[0];
+  const ps = await req('/api/summary', { port: PPORT, headers: { Cookie: cookie } });
+  ok(ps.code === 200 && ps.j.access.mode === 'phone' && ps.j.agents === null, 'J: a paired phone\'s summary has no agents block', [pr.code, ps.code]);
+  ok((await req('/api/agents', { port: PPORT, headers: { Cookie: cookie } })).code === 403 && (await req('/api/agents', { port: PPORT })).code === 401, 'J: /api/agents: 403 for a paired phone, 401 for any other');
+  ok((await req('/api/export?format=json', { port: PPORT, headers: { Cookie: cookie } })).j.agents === undefined && (await req('/api/export?format=json')).j.agents === undefined, 'J: nor does a JSON export, on the phone or the PC');
+  ok((await req('/api/agents/settings', { port: PPORT, method: 'POST', headers: { Cookie: cookie, 'X-Pulse': '1' }, body: { streamSafe: true } })).code === 403 && conf().agentsStreamSafe === false, 'J: a phone cannot change the settings');
+  await req('/api/phone/disable', { method: 'POST', headers: { 'X-Pulse': '1' } });
+
+  // ---- G again: after everything above, with the opt-in used in between ----
+  const logs = (await req('/api/logs')).text + slog;
+  ok(!planted.test(logs.replace(/\S*claude[\\/]\S*/g, '')), 'G: nothing planted in the server log', (planted.exec(logs) || [])[0]);
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(dir + '/' + e.name) : [dir + '/' + e.name]));
+  const dirty = walk(HM).filter((f) => /PLANTED|sk-ant|hunter2|server\.js|app\.py/.test(fs.readFileSync(f, 'latin1')));
+  ok(dirty.length === 0, 'G: nor in any file of the data folder', dirty);
+  await set({ enabled: false });
+  ok((await agents()).agents.length === 0 && conf().agents === false, 'B: off again: no agents');
+
+  // ---- K ----
+  const L = console.log; console.log = () => {}; const X = require(ROOT + '/server.js'); console.log = L;
+  const Z = 'hunter2zebra';
+  const signs = ['OPENAI_API_KEY=Z npm test', 'mysql --password Z -h db', 'export GH=ghp_Zabcdefghij1234', '{"client_secret": "Z"}', 'mysql -uroot -pZ db', 'sshpass -p Z ssh h', 'docker login -u bob -p Z ghcr.io', 'az login --service-principal -u a -p Z', 'redis-cli -a Z', 'curl -ubob:Z http://h', 'unzip -P Z a.zip',
+    'ssh-keygen -N Z', 'echo Z | sudo -S ls', 'AZURE_KEY=Z', "$env:DB_PW='Z'", 'ConvertTo-SecureString "Z" -AsPlainText', '{\\"password\\":\\"Z\\"}', "password => 'Z'", 'password := "Z"', "CREATE USER a IDENTIFIED BY 'my Z'", '<password>Z</password>', 'curl -H "Cookie: a=x; b=Z"', 'curl -H "Authorization: ApiKey Z"',
+    'API key: Z', 'The password is Z.', '**Password:** Z', '| Password | Z |', 'secret key: Z', 'The new token for prod is Z', 'net use z: Z', 'openssl enc -a -k Z', 'pass\u200bword=Z', 'passphrase\nZ', 'docker login --password-stdin <<< Z',
+    'Invoke-Sqlcmd -ServerInstance h -Username sa -Password Z -Query x', 'nuget sources add -Name x -Username bob -Password Z', 'keytool -importkeystore -keypass Z', 'plink -pw Z bob@h', 'curl -k -u bob:Z https://h/api', 'wget -N --password Z h', 'gpg -a --passphrase Z x', 'curl --user "bob:Z" https://h', 'curl -su bob:Z https://h', 'http -a bob:Z https://h',
+    'curl https://h \\\n  -u bob:Z \\\n  -d x', 'curl -H "Accept: text/html;q=0.9" -u bob:Z https://h', 'mysql -h h -e "select 1; select 2" -pZ', 'os.environ["API_KEY"]="Z"', '[Environment]::SetEnvironmentVariable("API_TOKEN","Z","User")', '{"name":"DB_PASSWORD","value":"Z"}', 'dotnet user-secrets set "Db:Password" "Z"', 'password="ab\\"Z"', "export PASS=$'Z'",
+    'let password: string = "Z"', 'const password = process.env.DB_PASSWORD || "Z"', '- **Password** — `Z`', 'Password → Z', '| Username | Password |\n|---|---|\n| admin | Z |', 'Passwords: `ab`, `Z`', 'gh secret set DB_PASSWORD --body "Z"', 'aws ssm put-parameter --name /x/db --value "Z"', 'echo -n "Z" | gcloud secrets create db', 'vault login Z',
+    'echo "my|Z" | sudo -S ls', 'sudo -S ls <<EOF\nZ\nEOF', 'psql "postgres://bob:p@ss@Z@db/x"', 'psql postgres://bob:ab/Z@db:5432/x', 'git clone https://me:Z@host.test/r.git', 'Log in with admin / Z', 'recovery code: Z', 'the pin is Z', 'JWT=Z', 'Kennwort: Z', 'PASS1=Z', 'jarsigner -storepass Z a.jar', 'signtool sign /f a.pfx /p Z a.exe', '2FA code: Z', 'keys: Z', 'https://hooks.slack.com/services/T0/B0/Z', 'Z is the password', 'The login:\n\nadmin\n\nZ', 'ｐassword：Z'];
+  const leaked = signs.map((f) => f.replace(/Z/g, Z)).filter((f) => String(X.redactAgentText(f, 400)).includes(Z) || String(X.redactAgentCommand(f, 400)).includes(Z));
+  ok(leaked.length === 0, 'K: ' + signs.length + ' ways a password turns up in a command or a reply: none shown', leaked);
+  const shapes = ['echo AKIAIOSFODNN7EXAMPLE', 'x eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc y', 'mail bob@corp.test now', 'echo 9f86d081884c7d659a2feaa0c55ad015', 'a -----BEGIN RSA PRIVATE KEY----- MIIE x', 'I made wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY for you', 'id 6b1f0c52-91d5-4f7e-8d55-0a1b2c3d4e5f'];
+  ok(shapes.every((f) => /\[hidden\]/.test(X.redactAgentText(f, 400)) && !/IOSFOD|JIUzI|bob|9f86|MIIE|K7MDENG|6b1f/.test(X.redactAgentText(f, 400))), 'K: strings that look like a key, an address or an id are hidden wherever they stand', shapes.map((f) => X.redactAgentText(f, 400)));
+  const plain = ['npm run build && git status', 'node --test test/unit.js', 'cd web && pwd', 'docker compose up -d', 'grep -rn "useState" src', 'git commit -m "Fix the header layout"', 'cat web/src/sections/Limits.jsx', 'All 42 tests pass: 0 failures.', 'mkdir -p src/a', 'ls /p', 'That took 40k tokens and 3 minutes.', 'I changed the monkey patch in lib.js.'];
+  ok(plain.every((f) => X.redactAgentText(f, 400) === f && X.redactAgentCommand(f, 400) === f), 'K: everyday commands and replies are left alone', plain.map((f) => X.redactAgentCommand(f, 400)));
+  ok(X.redactAgentText('Build is green.\n\nThe password is x', 400) === 'Build is green. [rest hidden]' && X.redactAgentCommand('/usr/bin/curl -u a:b h', 200) === 'curl [rest hidden]' && X.redactAgentCommand('FOO_KEY=x node a.js', 200) === '[hidden]', 'K: a reply ends before the paragraph, a command after the program');
+  let worst = 0; for (const w of ['a', 'token', 'pass', 'token.', 'auth_token_', 'password ', '=', '"', ' -p', '://', ':// ', '://a@', '@', 'a@a.', '[', '/', 'eyJaaaaaa.', '-----BEGIN ', '<<<', 'key ', 'pw`', '1k ', '1 a ', 'sudo -a', 'mysql', 'aA1/', 'c:/']) for (const tail of ['', ' x', '|', '@']) for (const fn of [X.redactAgentText, X.redactAgentCommand]) { const s0 = performance.now(); fn(w.repeat(Math.ceil((fn === X.redactAgentText ? 8192 : 65536) / w.length)).slice(0, 65530) + tail, 400); worst = Math.max(worst, performance.now() - s0); }
+  ok(worst < 150, 'K: the longest hostile text takes ' + Math.round(worst) + ' ms at most');
+  { const s0 = performance.now(); X.agentProject('/'.repeat(2e5) + 'x'); X.agentFileName('/'.repeat(4000) + 'x'); X.agentToolInfo('shell', '*** Begin Patch\n' + '*** Update File: '.repeat(6e4), 1, false); ok(performance.now() - s0 < 300, 'K: nor do hostile paths and patches (' + Math.round(performance.now() - s0) + ' ms)'); }
+  ok(X.agentModelName('acme-prod.anthropic.claude-opus-5-5', true) === 'claude-opus-5-5' && X.agentToolInfo('foo/request_user_input', {}, 1, false).kind === 'other', 'K: stream-safe: the public model id alone; another namespace\'s question tool is not Codex\'s');
+  ok(X.redactAgentText('all 42 tests pass and the key point is fine', 200) === 'all 42 tests pass and the key point is fine', 'K: ordinary words are left alone', X.redactAgentText('all 42 tests pass and the key point is fine', 200));
+  ok(X.redactAgentText('ls ' + os.homedir() + '/x', 200) === 'ls ~/x', 'K: the home folder becomes ~');
+  ok(X.agentFileName('C:\\a\\b\\server.js') === 'server.js' && X.agentFileName('/a/b/') === 'b' && X.agentFileName('/a/sk-ant-api03-abcdefgh.txt') === null && X.agentFileName('https://h/x?token=1') === null && X.agentFileName(5) === null, 'K: base names');
+  if (process.platform === 'win32') {
+    const h = os.homedir(), un = '/' + h[0].toLowerCase() + h.slice(2).replace(/\\/g, '/');
+    ok([un, '/mnt' + un, '\\\\?\\' + h, h.toLowerCase(), h.replace(/\\/g, '/')].every((p) => X.agentProject(p).name === 'Home folder' && X.redactAgentText('ls ' + p + '/x', 400).replace('\\', '/') === 'ls ~/x') && X.redactAgentText('ls ' + h + 'enstein', 400) !== 'ls ~enstein', 'K: the home folder in every spelling Windows shells use');
+  }
+  ok(X.agentFileName(os.homedir()) === null, 'K: the home folder is not a file name');
+  const patch = (f) => info2('apply_patch', '*** Begin Patch\n*** Update File: ' + f + '\n+x\n*** End Patch'), info2 = (t, i) => X.agentActionLabel(X.agentToolInfo(t, i, 1, false), false);
+  ok(patch('C:\\work\\acme\\new\\foo.js') === 'Editing foo.js' && patch('src\\routes\\new.js') === 'Editing new.js', 'K: folders that begin with n or r do not cut a Windows path short', patch('C:\\work\\acme\\new\\foo.js'));
+  ok(X.agentFileName('/a/\u202egnp.exe') === 'gnp.exe' && X.agentFileName('/a/' + 'n'.repeat(300)).length === 60, 'K: no bidi tricks, 60 characters at most');
+  const info = (t, i) => X.agentActionLabel(X.agentToolInfo(t, i, 1, false), false);
+  ok(info('mcp__linear__create_issue', {}) === 'Using create_issue' && info('mcp__x__' + 'a b c', {}) === 'Using a tool' && info('Skill', { skill: 'PLANTED' }) === 'Using a skill' && info('WebFetch', { url: 'https://PLANTED' }) === 'Reading a web page' && info(undefined, null) === 'Using a tool', 'K: labels');
+  ok(info('shell', JSON.stringify({ command: ['apply_patch', '*** Begin Patch\n*** Update File: a/b/c.rs\n+x'] })) === 'Editing c.rs', 'K: a Codex patch sent through the shell');
+  const w = X.agentProject('C:\\r\\Nightglass\\.claude\\worktrees\\office\\web');
+  ok(w.name === 'Nightglass' && w.worktree === 'office' && w.key === X.agentProject('C:/r/Nightglass/').key && X.agentProject(os.homedir()).name === 'Home folder' && X.agentProject('').name === null, 'K: a worktree belongs to its repository; the home folder is not named after you', w);
+  cleanup();
+  process.exit(failed);
+})();
+JS
+node "$TMP/t.js" "$( [ "$T" = "$TMP" ] && echo "$ROOT" || cygpath -m "$ROOT")" "$T"
+RC=$?
+echo "---- exit $RC"
+exit $RC
