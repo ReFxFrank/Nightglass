@@ -6,6 +6,9 @@
   lists each Claude Code, Codex and Antigravity session with its project, state, what it is
   doing ("Editing server.js"), model, effort, helpers and spend, the ones waiting on you first.
   It reads only what is appended to the live logs, so it can be asked every second.
+- **The Agents page.** Turn it on under System → Integrations: an icon in the bar on the left
+  counts the sessions waiting on you and opens a page of its own, waiting ones first. Rows keep
+  their place while agents switch between working and thinking. The page loads only when opened.
 - **Stream-safe:** one setting swaps project names, titles, file names and tool names for
   neutral labels in every window at once.
 

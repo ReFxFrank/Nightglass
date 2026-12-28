@@ -17,7 +17,9 @@
 #     project of a worktree
 #  L  what the review found: turn start, effort after a model switch, a rollout
 #     still being created, a big fork, a locked file, an old rollout resumed
-# Ports: 5201 (server) + 5202 (phone listener).
+#  M  the page's own rules (web/src/agents/model.js): steady order, words, times
+#  N  the built page in a browser (SKIP without Playwright + Chromium)
+# Ports: 5201 (server) + 5202 (phone listener), 5203 (N).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
@@ -26,6 +28,12 @@ for v in $(compgen -e | grep -E '^(NIGHTGLASS|BURNGLASS|PULSE)_'); do unset "$v"
 unset CLAUDE_DIR CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_CLI_HOME
 mkdir -p "$TMP/prof/roaming/Claude/claude-code-sessions" "$TMP/prof/local"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) T=$(cygpath -m "$TMP") ;; *) T=$TMP ;; esac
+# Playwright looks for its browsers in the real profile, which is hidden below
+if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+  for d in "${LOCALAPPDATA:-/none}/ms-playwright" "${HOME:-/none}/.cache/ms-playwright" "${HOME:-/none}/Library/Caches/ms-playwright"; do
+    [ -d "$d" ] && export PLAYWRIGHT_BROWSERS_PATH="$d" && break
+  done
+fi
 export HOME=$T/prof USERPROFILE=$T/prof APPDATA=$T/prof/roaming LOCALAPPDATA=$T/prof/local
 export CLAUDE_DIR=$T/claude CODEX_DIR=$T/codex GEMINI_DIR=$T/none/g ANTIGRAVITY_DIR=$T/antigravity
 export CONTINUE_DIR=$T/none/c CLINE_DIR=$T/none/cl ROO_DIR=$T/none/r BURNGLASS_HOME=$T/home
@@ -394,5 +402,146 @@ async function start() {
 JS
 node "$TMP/t.js" "$( [ "$T" = "$TMP" ] && echo "$ROOT" || cygpath -m "$ROOT")" "$T"
 RC=$?
+
+# ---- M ----
+cat > "$TMP/m.mjs" <<'JS'
+import { pathToFileURL } from 'node:url';
+const M = await import(pathToFileURL(process.argv[2] + '/web/src/agents/model.js').href);
+let failed = 0;
+const ok = (c, m, extra) => { console.log((c ? 'PASS  ' : 'FAIL  ') + m + (c || extra === undefined ? '' : '  -> ' + JSON.stringify(extra))); if (!c) failed = 1; };
+const T0 = 1.8e12, a = (id, state, o) => ({ id, state, provider: 'claude', project: { id: 'p', name: 'proj' }, title: null, since: null, turnSince: null, lastActivity: T0, action: null, waitingFor: null, ...o });
+const ids = (m) => M.orderAgents(m).map((p) => p.agent.id).join('');
+let m = M.mergeAgents(null, [a('i', 'idle', { since: T0 - 9e6 }), a('j', 'idle', { since: T0 - 1e6 }), a('t', 'thinking', { turnSince: T0 - 5e4 }), a('b', 'working', { turnSince: T0 - 1e4 }), a('c', 'working', { turnSince: T0 - 9e4 }), a('w', 'waiting', { since: T0 - 1e3 }), a('v', 'waiting', { since: T0 - 6e4 })], T0);
+ok(ids(m) === 'vwcbtji', 'M: waiting (longest first), working, thinking, idle (latest first)', ids(m));
+// two busy agents flipping between tools and thought for a minute
+let t = T0, order = ids(m), moved = 0;
+for (let i = 0; i < 40; i++) { t += 1500; m = M.mergeAgents(m, [a('i', 'idle', {}), a('j', 'idle', {}), a('t', i % 3 ? 'thinking' : 'working', {}), a('b', i % 2 ? 'working' : 'thinking', {}), a('c', i % 4 ? 'working' : 'thinking', {}), a('w', 'waiting', {}), a('v', 'waiting', {})], t); if (ids(m) !== order) { moved++; order = ids(m); } }
+ok(moved === 0, 'M: nobody moves while busy agents flip between working and thinking', moved);
+ok(M.orderAgents(m).find((p) => p.agent.id === 'b').agent.state === 'working', 'M: the state shown is still the latest one');
+m = M.mergeAgents(m, [a('t', 'waiting', { since: t }), a('b', 'working', {}), a('c', 'working', {}), a('v', 'working', {})], t += 1500);
+ok(ids(m).startsWith('wt') && M.orderAgents(m).find((p) => p.agent.id === 'v').slot === 'working', 'M: starting to wait and being answered move at once', ids(m));
+ok(m.has('w') && !M.mergeAgents(m, [a('t', 'waiting')], t + 1500).has('w'), 'M: a session missing from one answer stays, from two it is gone');
+m = M.mergeAgents(null, [a('x', 'working', { turnSince: t - 5e3 })], t); const rank = m.get('x').at; let left = 0;
+for (let d = 1500; d <= 66000 && !left; d += 1500) { m = M.mergeAgents(m, [a('x', 'thinking')], t + d); if (m.get('x').slot === 'thinking') left = d; }
+ok(left > 60000 && left < 63001 && m.get('x').at === rank, 'M: thought that holds for a minute does move the row, with its rank kept', left);
+m = M.mergeAgents(M.mergeAgents(null, [a('x', 'working')], t), [a('x', 'idle')], t + 1500);
+ok(M.mergeAgents(m, [a('x', 'idle')], t - 36e5).get('x').slot === 'idle', 'M: a clock set back leaves no row stuck in the wrong group');
+ok(M.stateWord(a('q', 'waiting', { waitingFor: 'question' })) === 'Needs your answer' && M.stateWord(a('q', 'waiting')) === 'Waiting on you' && M.stateWord(a('q', 'odd')) === 'Idle', 'M: words for a state');
+ok(M.agentTime(a('q', 'working', { since: T0 }), T0 + 5) === null && M.agentTime(a('q', 'working', { turnSince: T0 }), T0 + 9e4).label === 'this turn', 'M: no turn start in the log, no time shown');
+ok([5e3, 185e3, 39e5, 1.9e8].map(M.shortDur).join() === '5s,3m,1h 05m,2d 4h', 'M: durations', [5e3, 185e3, 39e5, 1.9e8].map(M.shortDur));
+ok(M.headline({ total: 3, waiting: 1, working: 1, thinking: 0, idle: 1 }) === '1 agent is waiting on you' && M.headline({ total: 0 }) === 'No live agents', 'M: the headline');
+process.exit(failed);
+JS
+node "$TMP/m.mjs" "$ROOT" || RC=1
+
+# ---- N ----
+PWMOD=${PLAYWRIGHT_MODULE:-}
+[ -z "$PWMOD" ] && PWMOD=$(cd "$ROOT" && node -e 'try { console.log(require.resolve("playwright")) } catch (_) {}' 2>/dev/null)
+if [ -z "$PWMOD" ]; then
+  echo "SKIP  N: Playwright not found (set PLAYWRIGHT_MODULE)"
+else
+cat > "$TMP/n.mjs" <<'JS'
+import { pathToFileURL } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+const [ROOT, T, PWMOD, CHROME] = process.argv.slice(2);
+let failed = 0;
+const ok = (c, m, extra) => { console.log((c ? 'PASS  ' : 'FAIL  ') + 'N: ' + m + (c || extra === undefined ? '' : '  -> ' + JSON.stringify(extra))); if (!c) failed = 1; };
+if (path.resolve(os.homedir()).toLowerCase() !== path.resolve(T + '/prof').toLowerCase()) { console.log('FAIL  os.homedir() is not the fake home: refusing to run'); process.exit(1); }
+const pw = await import(pathToFileURL(PWMOD).href), chromium = pw.chromium || pw.default.chromium;
+let br;
+try { br = await chromium.launch({ ...(CHROME ? { executablePath: CHROME } : {}), args: ['--no-sandbox', '--disable-gpu'] }); } catch (e) { console.log('SKIP  N: Chromium did not launch (' + String(e.message).split('\n')[0] + ')'); process.exit(0); }
+const X = T + '/n', CL = X + '/claude', PORT = 5203, B = 'http://127.0.0.1:' + PORT + '/';
+for (const d of [X + '/home', CL + '/projects/p', CL + '/sessions']) fs.mkdirSync(d, { recursive: true });
+fs.writeFileSync(X + '/home/config.json', '{}');
+const line = (o) => JSON.stringify(o) + '\n', iso = (ms) => new Date(Date.now() - ms).toISOString();
+const live = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e3)'], { stdio: 'ignore' }); // a live pid
+const sid = '11112222-3333-4444-5555-666677778888', cwd = X + '/secret-client';
+fs.writeFileSync(CL + '/projects/p/' + sid + '.jsonl', line({ type: 'user', timestamp: iso(60000), sessionId: sid, cwd, message: { role: 'user', content: 'PLANTED prompt' } })
+  + line({ type: 'assistant', timestamp: iso(50000), sessionId: sid, cwd, message: { id: 'm1', role: 'assistant', model: 'claude-opus-5-6', content: [{ type: 'tool_use', id: 't1', name: 'Edit', input: { file_path: cwd + '/plan-x.js' } }], usage: { input_tokens: 10, output_tokens: 20 } } }));
+const state = (status) => fs.writeFileSync(CL + '/sessions/' + live.pid + '.json', JSON.stringify({ pid: live.pid, sessionId: sid, cwd, status, statusUpdatedAt: Date.now() }));
+state('busy');
+const env = { ...process.env, BURNGLASS_HOME: X + '/home', CLAUDE_DIR: CL, CODEX_DIR: X + '/none', ANTIGRAVITY_DIR: X + '/none', PULSE_NO_TRAY_SPAWN: '1', PULSE_NO_STRIP_SPAWN: '1', PULSE_IMAGE_CHECK: 'off', PULSE_STARTUP_STUB: X + '/startup.json' };
+const srv = spawn(process.execPath, [ROOT + '/server.js', '--port', String(PORT), '--no-update-check', '--no-open'], { env, stdio: 'ignore' });
+try {
+  for (let i = 0; i < 60; i++) { try { await fetch(B + 'api/health'); break; } catch { await new Promise((r) => setTimeout(r, 150)); } }
+  const page = await (await br.newContext({ viewport: { width: 1280, height: 860 } })).newPage(), errs = [];
+  page.setDefaultTimeout(12000);
+  page.on('pageerror', (e) => errs.push(e.message));
+  const js = []; page.on('request', (r) => { if (/assets\/.*\.js|api\/summary/.test(r.url())) js.push(r.url()); });
+  const icon = page.locator('.rnav a[href="#agents"]'), card = () => page.waitForSelector('.ag-card');
+  const all = () => page.evaluate(() => document.title + document.body.outerHTML);
+  await page.goto(B); await page.waitForSelector('#system');
+  ok(await icon.count() === 0 && !js.some((u) => /Agents-/.test(u)), 'off: no icon in the rail, and its code is not loaded');
+  await page.getByRole('switch', { name: 'Agents (experimental)' }).click(); await icon.waitFor();
+  ok(JSON.parse(fs.readFileSync(X + '/home/config.json', 'utf8')).agents === true, 'the System switch turns it on and the icon appears');
+  js.length = 0; await icon.click(); await card(); await page.waitForTimeout(1600);
+  let t = await all();
+  ok(/secret-client/.test(t) && /Editing plan-x\.js/.test(t) && !/PLANTED/.test(t), 'project, action and file name, never the prompt');
+  ok(!js.some((u) => /summary/.test(u)), 'the page never asks for the usage summary', js);
+  const t0 = Date.now(); state('waiting'); await page.waitForSelector('.ag-card.waiting');
+  ok(Date.now() - t0 < 2600 && /^\(1\) Agents/.test(await page.title()) && /Needs your permission/.test(await all()), 'waiting shows within ~2 s, in words and in the title', Date.now() - t0);
+  const safe = page.getByRole('switch', { name: 'Stream-safe' }), REAL = /secret-client|plan-x|11112222/;
+  await safe.click();
+  await page.evaluate((re) => { window.leak = 0; const look = () => { if (new RegExp(re).test(document.title + document.body.outerHTML)) window.leak++; }; requestAnimationFrame(() => { look(); new MutationObserver(look).observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true }); }); }, REAL.source);
+  await page.waitForFunction(() => /Project A/.test(document.body.innerText)); await page.waitForTimeout(1600);
+  ok(await page.evaluate(() => window.leak) === 0 && !REAL.test(await all()), 'stream-safe: no real name anywhere from the click on');
+  const onSwitch = () => page.evaluate(() => document.activeElement.getAttribute('aria-label') === 'Stream-safe');
+  await safe.click();
+  ok(await page.getByRole('alertdialog').count() === 1, 'the question is announced as one'); await page.keyboard.press('Escape');
+  ok(await page.getByRole('alertdialog').count() === 0 && await onSwitch(), 'Escape keeps the names hidden and gives the keyboard back to the switch');
+  await safe.click(); await page.keyboard.press('Enter');
+  ok(await safe.getAttribute('aria-checked') === 'true' && !REAL.test(await all()), 'turning it off asks first, and Enter keeps the names hidden');
+  await page.reload(); await card(); ok(!REAL.test(await all()), 'and it holds over a reload');
+  // a second window: hidden while the first one switches names on and off again
+  const two = await page.context().newPage(); await two.goto(B + '#agents'); await two.waitForSelector('.ag-card');
+  const post = (body) => fetch(B + 'api/agents/settings', { method: 'POST', headers: { 'X-Pulse': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const hide = (h) => two.evaluate((v) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => v }); document.dispatchEvent(new Event('visibilitychange')); }, h);
+  const shown = () => two.evaluate((re) => { const r = document.querySelector('.ag-row'); return !!r && getComputedStyle(r).opacity !== '0' && new RegExp(re).test(document.body.innerText); }, REAL.source);
+  await safe.click(); await page.getByRole('button', { name: 'Show names' }).click(); await page.waitForFunction(() => /secret-client/.test(document.body.innerText));
+  ok(await onSwitch() && await two.waitForFunction(() => /secret-client/.test(document.body.innerText)).then(shown), 'names come back in every window once that is confirmed');
+  await hide(true); await two.waitForTimeout(100); await post({ streamSafe: true });
+  let slow = true; await two.route('**/api/agents', async (r) => { if (slow) await new Promise((x) => setTimeout(x, 700)); await r.continue().catch(() => {}); });
+  await hide(false); let bad = 0; for (let i = 0; i < 12; i++) { if (await shown()) bad++; await two.waitForTimeout(100); }
+  ok(bad === 0 && /Project A/.test(await two.locator('body').innerText()), 'a window that was hidden meanwhile comes back without the old names', bad);
+  slow = false; await two.unroute('**/api/agents'); await post({ streamSafe: false }); await two.waitForFunction(() => /secret-client/.test(document.body.innerText)); await page.waitForFunction(() => /secret-client/.test(document.body.innerText));
+  // the save takes a second: the names go in both windows at once and stay away
+  await page.route('**/api/agents/settings', async (r) => { await new Promise((x) => setTimeout(x, 2500)); await r.continue().catch(() => {}); });
+  await safe.click(); await page.waitForTimeout(150); bad = 0;
+  for (let i = 0; i < 24; i++) { if (await shown() || REAL.test(await all()) || await safe.getAttribute('aria-checked') !== 'true') bad++;
+    if (i === 3) await page.evaluate(() => { const c = new BroadcastChannel('pulse-agents'); c.postMessage({ done: null }); c.close(); }); // another change saved meanwhile
+    if (i === 6) { await page.evaluate(() => { location.hash = ''; }); await page.waitForTimeout(150); await page.evaluate(() => { location.hash = '#agents'; }); await page.waitForSelector('.agents-page'); break; }
+    await page.waitForTimeout(100); }
+  for (let i = 0; i < 12; i++) { if (await shown() || REAL.test(await all())) bad++; await page.waitForTimeout(100); }
+  ok(bad === 0, 'a slow save: no name comes back in this window or the other one, nor on leaving the page and opening it again', bad);
+  await page.unroute('**/api/agents/settings'); await page.waitForFunction(() => /Project A/.test(document.body.innerText)); await two.close();
+  // an opened reply stays open, and keeps the keyboard, when its agent changes group
+  fs.appendFileSync(CL + '/projects/p/' + sid + '.jsonl', line({ type: 'assistant', timestamp: iso(0), sessionId: sid, cwd, message: { id: 'm2', role: 'assistant', model: 'claude-opus-5-6', content: [{ type: 'text', text: 'The first part is done.' }], usage: { input_tokens: 10, output_tokens: 20 } } }));
+  await post({ streamSafe: false, detail: true }); const open = page.locator('.ag-open'); await open.waitFor(); await open.focus(); await page.keyboard.press('Enter');
+  state('idle'); await page.waitForSelector('.ag-group.idle .ag-card');
+  ok(await page.locator('.ag-detail').count() === 1 && await page.evaluate(() => document.activeElement.classList.contains('ag-open')), 'an opened command stays open when its agent moves, and the keyboard stays with it');
+  await post({ streamSafe: true, detail: false }); state('waiting'); await page.waitForFunction(() => /Project A/.test(document.body.innerText) && document.querySelector('.ag-card.waiting'));
+  for (const w of [320, 380, 3840]) { await page.setViewportSize({ width: w, height: 900 }); ok(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), w + ' px: no sideways scroll'); }
+  await page.route('**/api/agents', (r) => r.fulfill({ status: 403, body: '{}' })); await page.reload();
+  ok(await page.getByText('Agents stays on your PC').waitFor().then(() => true, () => false), 'a phone gets a plain answer'); await page.unroute('**/api/agents');
+  await page.reload(); await card(); srv.kill(); await page.waitForSelector('.ag-card.late');
+  const late = /Last seen/.test(await page.locator('.ag-head').innerText()) && !/^\(/.test(await page.title()); ok(late, 'server gone: the last answer, marked as such, and no count in the title');
+  await safe.click(); await page.getByRole('button', { name: 'Show names' }).click(); await page.getByText('Couldn’t save that').waitFor(); await page.waitForTimeout(300);
+  t = await page.locator('.content').innerText(); ok(/Can’t reach/.test(t) && !/Looking for|Showing what/.test(t) && await safe.getAttribute('aria-checked') === 'true', 'a save that fails: the page says so once, and the switch shows what is so', t);
+  // opened while the server is down, and again once it is back
+  const page2 = await page.context().newPage(); let down = true;
+  await page2.route(B + '**', (r) => { const u = r.request().url(); return down && /Agents-/.test(u) ? r.abort() : /\/assets\//.test(u) ? r.fulfill({ path: ROOT + '/web/dist/assets/' + u.split('/').pop() }) : /\/api\//.test(u) ? r.fulfill({ status: 500, body: '{}' }) : r.fulfill({ path: ROOT + '/web/dist/index.html' }); });
+  await page2.goto(B + '#agents'); const said = await page2.getByText('This page couldn’t load').waitFor().then(() => true, () => false); down = false;
+  await page2.evaluate(() => { location.hash = ''; }); await page2.waitForTimeout(200); await page2.evaluate(() => { location.hash = '#agents'; });
+  ok(said && await page2.waitForSelector('.agents-page').then(() => page2.evaluate(() => getComputedStyle(document.querySelector('.ag-top')).position === 'sticky'), () => false), 'a page that could not load says so, and opening it again tries again');
+  ok(errs.length === 0, 'no page errors', errs);
+} catch (e) { ok(false, 'ran to the end', String(e.message).split('\n')[0]); }
+await br.close(); srv.kill(); live.kill();
+process.exit(failed);
+JS
+  node "$TMP/n.mjs" "$ROOT" "$T" "$PWMOD" "${PW_CHROMIUM:-$([ -x /opt/pw-browsers/chromium ] && echo /opt/pw-browsers/chromium)}" || RC=1
+fi
 echo "---- exit $RC"
 exit $RC

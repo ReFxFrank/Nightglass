@@ -125,6 +125,10 @@
 .sec-system .tg-x .sys-tray-err b { color: var(--warn); }
 .sec-system .tg-x .sys-renew-err { flex: 1 1 16em; color: var(--warn); overflow-wrap: anywhere; min-width: 0; }
 .sec-system .tg-x .sys-renew-err b { color: var(--warn); }
+.sec-system .sys-agents { flex: 1 1 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-width: 0; }
+.sec-system .sys-agents label { width: 100%; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; font-size: var(--fs-xs); line-height: 17px; color: var(--text-3); cursor: pointer; }
+.sec-system .sys-agents label span { min-width: 0; }
+.sec-system .sys-agents b { display: block; color: var(--text-2); font-weight: var(--fw-semi); }
 .sec-system .tg-note { grid-column: 1 / -1; margin: 2px 0 0; font-size: var(--fs-xs); line-height: var(--lh-xs); color: var(--text-2); overflow-wrap: anywhere; }
 .sec-system .tg-note:empty { display: none; }
 .sec-system .tg-note.good { color: var(--good); }

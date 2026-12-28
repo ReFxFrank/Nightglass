@@ -26,7 +26,7 @@
 // /api/discord/enable|disable, /api/discord/images (JSON body, ONLY the edited
 // slots), /api/discord/festive (JSON {enabled}: the Holiday art switch), /api/meshy/enable|disable (+ key in the BODY via MeshyKeyForm),
 // /api/anthropic-api/enable|disable + /api/anthropic-api/key (Admin key in the BODY, MeshyKeyForm),
-// /api/tray/…, /api/strip/…, /api/startup/enable|disable,
+// /api/agents/settings (JSON {enabled?, streamSafe?, detail?}), /api/tray/…, /api/strip/…, /api/startup/enable|disable,
 // /api/currency/set?code[&rate] (then lib.requestRefresh → a fresh payload),
 // /api/phone/enable|disable|pairing|reset (replies carry phone{…} + pairing
 // {code,codeId,urls[]} — the code is never in the payload), /api/shutdown. Logs: lib.useLogs → GET /api/logs every 10 s.
@@ -37,7 +37,7 @@ import { Icon } from '../icons.jsx';
 import {
   BRAND, FORMER_BRAND, FORMER_BRANDS, STRIP_EXE_NAME, exeName, launchInfo, homePath, BP, ago, clockTime, dur, hm, postJson, useLogs, useMedia,
   setDisplayCurrency, requestRefresh,
-  providerWord, money, formatReset, apiExcluded,
+  providerWord, money, formatReset, apiExcluded, saveAgents,
 } from '../lib.js';
 import { integrationRows } from '../notices.js';
 import { MeshyKeyForm } from './Meshy.jsx';
@@ -501,6 +501,7 @@ function Integrations({ data, notify, thresholds, ovr }) {
   const startup = data.startup || {};
   const tray = data.tray || {};
   const strip = data.strip || {};
+  const agents = data.agents; // absent from an older server
   const replyFresh = !!(phoneReply && Date.now() < phoneReply.at + 25000 && !(data.generatedAt >= phoneReply.at));
   const phone = replyFresh ? phoneReply.phone : data.phone; // absent from a server without phone access
   // supported:false = the live home is the legacy ~/.pulse; enabling would fail.
@@ -543,6 +544,9 @@ function Integrations({ data, notify, thresholds, ovr }) {
     tray: !!tray.enabled,
     strip: !!strip.enabled,
     phone: !!(phone && phone.enabled),
+    agents: !!(agents && agents.enabled),
+    'agents/safe': !!(agents && agents.streamSafe),
+    'agents/detail': !!(agents && agents.detail),
   };
   // Drop an override once a poll agrees (or it expires).
   const sig = Object.keys(actual).map((k) => k + actual[k]).join(',') + data.generatedAt;
@@ -561,6 +565,18 @@ function Integrations({ data, notify, thresholds, ovr }) {
     } catch (e) {
       setNote({ at: key, text: failPrefix + e.message, tone: 'crit' });
     }
+    setBusy(null);
+  }
+  // Agents: one route for its three settings (JSON body), not enable / disable.
+  async function setAgents(key, name, next, text) {
+    if (busy) return;
+    setBusy(key); setNote(null);
+    try {
+      await saveAgents({ [name]: next });
+      ovr.set(key, next);
+      setNote({ at: 'agents', text, tone: '' });
+      requestRefresh();
+    } catch (e) { setNote({ at: 'agents', text: 'Couldn’t change it: ' + e.message, tone: 'crit' }); }
     setBusy(null);
   }
   const noteFor = (k) => (note && note.at === k ? note : null);
@@ -824,6 +840,35 @@ function Integrations({ data, notify, thresholds, ovr }) {
           Shows today, 7-day and all-time usage with model, effort and session count on your Discord profile through the
           desktop app’s local socket. Anyone who can see your profile sees it.
         </ToggleRow>
+
+        {agents ? (
+          <ToggleRow
+            title="Agents (experimental)"
+            on={on('agents')}
+            status={onOff('agents')}
+            busy={busy === 'agents'}
+            note={noteFor('agents')}
+            onToggle={(next) => setAgents('agents', 'enabled', next, next ? 'Agents on. You can open it below.' : 'Agents off.')}
+            extra={on('agents') ? (
+              <div className="sys-agents">
+                <label>
+                  <span><b>Stream-safe</b> Neutral labels instead of project, title and file names, in every Agents window at once.</span>
+                  <Switch checked={on('agents/safe')} busy={busy === 'agents/safe'} label="Stream-safe Agents"
+                    onChange={(next) => setAgents('agents/safe', 'streamSafe', next, next ? 'Names are hidden in every Agents window.' : 'Agents shows real names again.')} />
+                </label>
+                <label>
+                  <span><b>Commands and replies</b> Also show the running command and the latest reply. Anything that looks like a password or key is left out, but check before you share your screen.</span>
+                  <Switch checked={on('agents/detail')} busy={busy === 'agents/detail'} label="Show commands and replies in Agents"
+                    onChange={(next) => setAgents('agents/detail', 'detail', next, next ? 'Commands and replies are shown, unless Stream-safe is on.' : 'Commands and replies stay hidden.')} />
+                </label>
+                <Btn size="sm" icon="agents" href="#agents">Open Agents</Btn>
+              </div>
+            ) : null}
+          >
+            Every live Claude Code, Codex and Antigravity session on its own page, those waiting on you first. Read from
+            the logs those tools already keep; shows a tool and a file name, never a prompt.
+          </ToggleRow>
+        ) : null}
 
         {meshy ? (
           <ToggleRow

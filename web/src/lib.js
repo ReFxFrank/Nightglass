@@ -496,10 +496,17 @@ export const EXPORT_SETS = [
 // ---- data hook: fetch /api/summary on mount + every 10s ----------------------------
 // `sources` (array of source names) scopes the whole payload server-side;
 // empty/null means all sources.
+// The last payload, so coming back from another page (#agents) shows the
+// dashboard at once instead of the loading page; the first poll replaces it.
+let lastSummary = null; // { key, data }
 export function useSummary(intervalMs = 10000, sources = null) {
-  const [state, setState] = useState({ data: null, error: null, loading: true });
-  const inFlight = useRef(false);
   const sourcesKey = (sources && sources.length) ? sources.slice().sort().join(',') : '';
+  const [state, setState] = useState(() => {
+    const data = lastSummary && lastSummary.key === sourcesKey ? lastSummary.data : null;
+    if (data) setDisplayCurrency(data.currency);
+    return { data, error: null, loading: !data };
+  });
+  const inFlight = useRef(false);
 
   useEffect(() => {
     let alive = true;
@@ -521,6 +528,7 @@ export function useSummary(intervalMs = 10000, sources = null) {
         // render is in the payload's own display currency.
         setDisplayCurrency(data && data.currency);
         setViewOnly(!!(data && data.access && data.access.readOnly));
+        lastSummary = { key: sourcesKey, data };
         if (alive) setState({ data, error: null, loading: false });
       } catch (e) {
         if (alive) setState((s) => ({ data: s.data, error: String(e.message || e), loading: false }));
@@ -576,6 +584,20 @@ export async function postJson(path, body) {
     throw err;
   }
   return out || {};
+}
+
+// The Agents settings {enabled?, streamSafe?, detail?}. Stream-safe has to reach
+// every Agents window at once, not at its next poll: they hear {safe: id} before
+// it is saved and hide their names, then {done: id} (null for other changes).
+export const AGENTS_CHANNEL = 'pulse-agents';
+let agentSaves = 0;
+export const agentsSaving = () => agentSaves > 0; // in this window, whichever page asked
+export async function saveAgents(patch) {
+  const id = patch.streamSafe ? Date.now() + '-' + Math.random() : null;
+  const tell = (m) => { try { const c = new BroadcastChannel(AGENTS_CHANNEL); c.postMessage(m); c.close(); } catch (_) {} };
+  agentSaves++;
+  if (id) tell({ safe: id });
+  try { return await postJson('/api/agents/settings', patch); } finally { agentSaves--; tell({ done: id }); }
 }
 
 // Poll /api/logs on the same cadence as the summary.

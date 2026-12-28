@@ -376,6 +376,12 @@ export default function App() {
               {n.id === 'limits' && alerts.length > 0 ? <span className="count">{alerts.length}</span> : null}
             </a>
           ))}
+          {agentsOn(data) ? (
+            <a href="#agents">
+              <Icon name="agents" />Agents
+              {data.agents.counts.waiting ? <span className="count" aria-label={agentsName(data.agents)}>{data.agents.counts.waiting}</span> : null}
+            </a>
+          ) : null}
         </nav>
         <div className="sheet-sec">
           <div className="rail-h">Theme</div>
@@ -515,6 +521,7 @@ function initialOf(label) {
 // view, Stop (never on a phone) and the signed-in Claude account's avatar.
 function Rail({ data, present, active, onStopped, phone }) {
   const alertsN = (data.alerts || []).length;
+  const agents = agentsOn(data);
   const acct = activeLabel(data);
   return (
     <nav className="rail" aria-label="Sections">
@@ -543,6 +550,14 @@ function Rail({ data, present, active, onStopped, phone }) {
               </Tip>
             );
           })}
+          {agents ? (
+            <Tip content={agentsName(agents)} side="right">
+              <a href="#agents" aria-label={agentsName(agents)}>
+                <Icon name="agents" size={20} />
+                {agents.counts.waiting ? <span className="count" aria-hidden="true">{agents.counts.waiting}</span> : null}
+              </a>
+            </Tip>
+          ) : null}
         </div>
         <div className="rail-foot">
           <Tip content="Mini view — the compact side view (limits, resets, spend at a glance)" side="right">
@@ -562,6 +577,13 @@ function Rail({ data, present, active, onStopped, phone }) {
       </div>
     </nav>
   );
+}
+
+// The Agents page (#agents) has its own link once it is turned on in System:
+// payload.agents = the settings + how many are in each state (null on a phone).
+function agentsOn(data) { return data.agents && data.agents.enabled && data.agents.counts ? data.agents : null; }
+function agentsName(a) {
+  return a.counts.waiting ? `Agents, ${a.counts.waiting} waiting on you` : 'Agents';
 }
 
 function AllTime({ data }) {

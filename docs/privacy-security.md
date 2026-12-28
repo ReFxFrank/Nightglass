@@ -50,7 +50,7 @@ settings change that:
   They stay in memory and are never written to disk or the log.
 - **Stream-safe** replaces project names, titles, file names and tool names with neutral
   labels and turns commands and replies off. The server does it, so a real name never reaches
-  the page.
+  the page. Models, times and spend stay visible, and the rest of the dashboard is not masked.
 
 `/api/agents` is never answered to a phone.
 

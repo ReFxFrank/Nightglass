@@ -39,6 +39,8 @@ const PATHS = {
   menu: <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />,
   close: <path d="M4 4l8 8M12 4l-8 8" />,
 
+  agents: <><rect x="2.5" y="5" width="11" height="8.5" rx="2.4" /><path d="M8 5V2.4M1 8.5v2M15 8.5v2" /><circle cx="5.9" cy="9" r="1" {...F} /><circle cx="10.1" cy="9" r="1" {...F} /></>,
+
   // actions
   download: <path d="M8 2v8M4.6 6.8L8 10.2l3.4-3.4M2.5 13.5h11" />,
   mini: <><rect x="2" y="2.5" width="12" height="11" rx="1.6" /><path d="M9.5 2.5v11" /></>,
@@ -58,6 +60,12 @@ const PATHS = {
   spark: <path d="M8 1.5c.5 3.2 2 4.9 5.5 5.5-3.5.6-5 2.3-5.5 5.5-.5-3.2-2-4.9-5.5-5.5C6 6.4 7.5 4.7 8 1.5z" {...F} />,
   star: <path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z" {...F} />,
 
+  // an agent's state (terminal = working): a raised hand, a pause to think, at rest
+  hand: <path d="M5 8.6V4.2a.95.95 0 0 1 1.9 0v3.2V2.9a.95.95 0 0 1 1.9 0v4.5V3.5a.95.95 0 0 1 1.9 0v4.4V5.4a.95.95 0 0 1 1.9 0v4.1a4.5 4.5 0 0 1-4.5 4.5c-2 0-3-.9-3.9-2.4L2.6 9.3c-.4-.8.7-1.6 1.4-.9z" strokeWidth="1.2" />,
+  dots: <><circle cx="3.5" cy="8" r="1.35" {...F} /><circle cx="8" cy="8" r="1.35" {...F} /><circle cx="12.5" cy="8" r="1.35" {...F} /></>,
+  rest: <circle cx="8" cy="8" r="4" />,
+  hide: <><path d="M4 4.7C2.7 5.5 1.9 6.7 1.5 8c.9 2.5 3.4 4.5 6.5 4.5 1.1 0 2.1-.2 3-.7M6.4 3.7c.5-.1 1-.2 1.6-.2 3.1 0 5.6 2 6.5 4.5-.3.9-.8 1.7-1.5 2.4" /><path d="M2.5 2.5l11 11" /></>,
+
   // theme
   moon: <path d="M13.3 9.6A5.6 5.6 0 0 1 6.4 2.7a5.6 5.6 0 1 0 6.9 6.9z" />,
   sun: <><circle cx="8" cy="8" r="2.8" /><path d="M8 1.5v1.3M8 13.2v1.3M1.5 8h1.3M13.2 8h1.3M3.4 3.4l.9.9M11.7 11.7l.9.9M3.4 12.6l.9-.9M11.7 4.3l.9-.9" /></>,
@@ -66,6 +74,7 @@ const PATHS = {
   // direction
   down: <path d="M4 6l4 4 4-4" strokeWidth="1.6" />,
   up: <path d="M4 10l4-4 4 4" strokeWidth="1.6" />,
+  left: <path d="M10 4l-4 4 4 4" strokeWidth="1.6" />,
   right: <path d="M6 4l4 4-4 4" strokeWidth="1.6" />,
   arrowdown: <path d="M8 2.5v10M4 9l4 4 4-4" strokeWidth="1.6" />,
   arrowup: <path d="M8 13.5v-10M4 7l4-4 4 4" strokeWidth="1.6" />,

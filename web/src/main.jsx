@@ -3,10 +3,14 @@ import '@fontsource-variable/jetbrains-mono';
 import '@fontsource-variable/space-grotesk'; // --font-display: big figures + display titles
 import './styles.css';
 
-import React from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
-import { requestRefresh } from './lib.js';
+// Here, not in the page's own chunk: Vite never asks again for a stylesheet that
+// failed once, and this one hides names (.veil).
+import './agents/Agents.css';
+import { BRAND, requestRefresh } from './lib.js';
+import { Btn } from './ui.jsx';
 
 // The pairing code must never linger in the address bar or history. The phone
 // listener's pairing page strips #pair=… itself, but an ALREADY-paired phone
@@ -56,8 +60,50 @@ function repairWith(code) {
 stripPairingFromUrl();
 window.addEventListener('hashchange', stripPairingFromUrl);
 
+// Pages of their own, each loaded when it is opened. They stand beside App, not
+// inside it: opening one ends the dashboard's polling, and none of its data is
+// ever on screen there.
+const PAGES = { '#agents': { load: () => import('./agents/Agents.jsx'), Page: null } };
+function pageFor(hash) {
+  const p = PAGES[hash];
+  return p ? p.Page || (p.Page = lazy(p.load)) : null;
+}
+
+// A page that can't load: the server is gone, or after an update this tab asks
+// for a file the new version no longer has (it answers with index.html). lazy()
+// remembers a failure, so opening the page again gets a new one.
+class PageGuard extends React.Component {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch() { PAGES[this.props.hash].Page = null; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="boot">
+        <div className="boot-in">
+          <h2>This page couldn’t load</h2>
+          <p className="hint">{BRAND} was updated while this tab was open, or it isn’t running. Reload to try again.</p>
+          <Btn variant="primary" icon="refresh" onClick={() => window.location.reload()}>Reload</Btn>
+          <a className="lnk" href="#">Back to the dashboard</a>
+        </div>
+      </div>
+    );
+  }
+}
+
+function Root() {
+  const [hash, setHash] = useState(() => window.location.hash);
+  useEffect(() => {
+    const on = () => setHash(window.location.hash);
+    window.addEventListener('hashchange', on);
+    return () => window.removeEventListener('hashchange', on);
+  }, []);
+  const Page = pageFor(hash);
+  return Page ? <PageGuard key={hash} hash={hash}><Suspense fallback={null}><Page /></Suspense></PageGuard> : <App />;
+}
+
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <App />
+    <Root />
   </React.StrictMode>
 );

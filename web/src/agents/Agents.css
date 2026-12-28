@@ -1,0 +1,126 @@
+/* =============================================================================
+   agents/Agents.css — the Agents page (agents/Agents.jsx). Tokens only, nothing
+   animates. State is said by an icon, a word and the group it sits in; colour
+   only repeats it (--warn waiting, --good at work, as in the Live panel).
+   Cards fill the width: as many columns of ≥820 px as fit, never a dead band.
+   ============================================================================= */
+.agents-page .ag-top {
+  position: sticky; top: 0; z-index: 20; min-height: var(--topbar-h); display: flex; align-items: center; gap: var(--sp-3);
+  padding: 0 var(--gutter); background: var(--bg); border-bottom: 1px solid var(--line); min-width: 0;
+}
+.ag-top h1 { font: var(--fw-med) var(--fs-lg)/var(--lh-lg) var(--font-display); letter-spacing: -.015em; }
+.ag-top .btn.icon { background: var(--panel); }
+.ag-top .ag-back { display: none; }
+.ag-late b { color: var(--warn); }
+.ag-safe {
+  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 7px 0 12px; border-radius: var(--r-full); cursor: pointer;
+  border: 1px solid var(--line-2); background: var(--panel); font-size: var(--fs-xs); font-weight: var(--fw-med); color: var(--text-2); white-space: nowrap;
+}
+.ag-safe.on { border-color: var(--accent-line); background: var(--accent-soft); color: var(--text); }
+.ag-ask { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+
+.ag-whole { min-height: min(52vh, 420px); justify-content: center; }
+.ag-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 28px; min-width: 0; padding: 6px 0 2px; }
+.ag-head { font: var(--fw-med) var(--fs-3xl)/var(--lh-3xl) var(--font-display); letter-spacing: -.025em; min-width: 0; }
+.ag-head:focus { outline: none; }
+.ag-head.warn { color: var(--warn); }
+.ag-counts { display: flex; margin: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); min-width: 0; }
+.ag-count { padding: 10px 18px; min-width: 104px; }
+.ag-count + .ag-count { border-left: 1px solid var(--line); }
+.ag-count dt { display: flex; align-items: center; gap: 6px; font: var(--fw-med) var(--fs-2xs)/16px var(--font-sans); color: var(--text-2); white-space: nowrap; }
+.ag-count dd { margin: 2px 0 0; font: var(--fw-med) var(--fs-xl)/var(--lh-xl) var(--font-display); }
+.ag-count.zero dd { color: var(--text-3); }
+.ag-count.waiting:not(.zero) dt, .ag-count.waiting:not(.zero) dd { color: var(--warn); }
+
+.ag-group { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ag-gh { display: flex; align-items: baseline; gap: 8px; margin-top: 6px; font: var(--fw-med) var(--fs-md)/20px var(--font-display); }
+.ag-gh span { font: var(--fw-med) var(--fs-xs)/16px var(--font-mono); color: var(--text-3); }
+.ag-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 820px), 1fr)); }
+
+.ag-card { container: agent / inline-size; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
+.ag-card.waiting { border-color: var(--warn-line); background: var(--warn-soft); }
+.ag-row {
+  display: grid; align-items: center; gap: 8px 18px; padding: 12px 16px; min-width: 0;
+  grid-template-columns: 38px minmax(0, 1.25fr) minmax(0, 1.25fr) 74px minmax(0, 150px) minmax(0, 96px);
+}
+.det .ag-row { grid-template-columns: 38px minmax(0, 1.25fr) minmax(0, 1.25fr) 74px minmax(0, 150px) minmax(0, 96px) 26px; }
+.ag-ic { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: var(--panel-3); color: var(--text-3); }
+.ag-card.working .ag-ic, .ag-card.thinking .ag-ic { background: var(--good-soft); color: var(--good); }
+.ag-card.waiting .ag-ic { background: var(--warn); color: var(--bg); }
+.ag-who, .ag-do, .ag-time, .ag-model, .ag-extra { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ag-who h4 { font: var(--fw-semi) var(--fs-md)/20px var(--font-sans); letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-who .mmeta { display: flex; align-items: center; gap: 6px; min-width: 0; font-family: var(--font-sans); font-size: var(--fs-xs); color: var(--text-2); }
+.ag-sub:empty { display: none; }
+.ag-prov { flex: none; }
+.ag-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ag-id { flex: none; font: var(--fw-med) var(--fs-2xs)/16px var(--font-mono); color: var(--text-3); }
+.ag-card.waiting .ag-id { color: var(--text-2); }
+.ag-do b { font: var(--fw-med) var(--fs-md)/20px var(--font-sans); overflow-wrap: anywhere; }
+.ag-do span { font-size: var(--fs-sm); line-height: 17px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-card.waiting .ag-do b { font-weight: var(--fw-semi); color: var(--warn); }
+.ag-card.idle .ag-do b, .ag-card.idle .ag-who h4 { color: var(--text-2); }
+.ag-time { white-space: nowrap; }
+.ag-time b { font: var(--fw-med) var(--fs-md)/20px var(--font-display); }
+.ag-time span { font-size: var(--fs-xs); line-height: 17px; color: var(--text-3); }
+.ag-card.waiting .ag-time span { color: var(--text-2); }
+.ag-model { font-size: var(--fs-sm); line-height: 20px; }
+.ag-m { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ag-m > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ag-extra { align-items: flex-end; font-size: var(--fs-xs); line-height: 17px; color: var(--text-2); }
+.ag-help { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.ag-cost { font: var(--fw-med) var(--fs-xs)/17px var(--font-mono); white-space: nowrap; }
+/* an old answer: an empty, dashed card. Never faded, it still has to be read */
+.ag-card.late { border-style: dashed; background: none; }
+.ag-card.late .ag-ic { background: var(--panel-3); color: var(--text-2); }
+/* names that may no longer be shown (useAgents.js, veil): the cards keep their place */
+.veil .ag-row, .veil .ag-detail { opacity: 0; pointer-events: none; }
+
+.ag-detail { margin: 0 16px 14px 72px; padding-top: 10px; border-top: 1px solid var(--line-2); display: grid; gap: 6px; min-width: 0; }
+.ag-detail pre, .ag-detail p { margin: 0 0 4px; font-size: var(--fs-sm); line-height: 19px; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ag-detail pre { font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 18px; }
+.ag-note { max-width: 860px; margin-top: 4px; }
+
+/* narrower cards: name and state on top, the facts on a second line */
+@container agent (max-width: 819px) {
+  .ag-row, .det .ag-row { grid-template-columns: 38px minmax(0, 1fr) minmax(0, 1fr) auto; align-items: start; }
+  .ag-model { grid-column: 2; flex-direction: row; flex-wrap: wrap; gap: 2px 14px; }
+  .ag-extra { grid-column: 3; flex-direction: row; justify-content: flex-start; align-items: center; gap: 14px; }
+  .ag-time { grid-column: 4; grid-row: 1; align-items: flex-end; }
+  .ag-open { grid-column: 4; grid-row: 2; justify-self: end; }
+}
+@container agent (max-width: 559px) {
+  .ag-row, .det .ag-row { grid-template-columns: 38px minmax(0, 1fr) auto; gap: 8px 12px; padding: 12px; }
+  .ag-do { grid-column: 2; grid-row: 2; }
+  .ag-do span { white-space: normal; overflow-wrap: anywhere; }
+  .ag-time { grid-column: 3; }
+  .ag-extra { grid-column: 3; grid-row: 2; flex-direction: column; align-items: flex-end; gap: 3px; }
+  .ag-model { grid-column: 2; grid-row: 3; }
+  .ag-open { grid-column: 3; grid-row: 3; }
+  .ag-detail { margin-left: 12px; margin-right: 12px; }
+}
+@container agent (max-width: 299px) {
+  .ag-sub, .ag-dot { display: none; }
+}
+@media (max-width: 1023.98px) {
+  .ag-top .ag-back { display: inline-flex; }
+  .ag-wm { display: none; }
+}
+@media (max-width: 760px) {
+  .agents-page .ag-top { gap: 10px; }
+  .ag-top .ag-exp, .ag-top .tb-ref { display: none; }
+  .ag-head { font-size: 22px; line-height: 28px; }
+  .ag-counts { width: 100%; }
+  .ag-count { flex: 1; min-width: 0; padding: 9px 10px; }
+  .ag-count dt .ic { display: none; }
+}
+@media (max-width: 420px) {
+  .ag-top .tb-meta { display: none; }
+  .ag-count { padding: 9px 6px; }
+}
+@media (max-width: 350px) {
+  .ag-safe > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ag-counts { display: grid; grid-template-columns: 1fr 1fr; }
+  .ag-count { padding: 9px 12px; }
+  .ag-count:nth-child(3) { border-left: 0; }
+  .ag-count:nth-child(n+3) { border-top: 1px solid var(--line); }
+}

@@ -77,6 +77,10 @@ See [Limits, alerts and budgets](limits-and-budgets.md) for how each one behaves
 
 ### Agents (experimental)
 
+Turn it on under **System → Integrations → Agents**. An icon in the bar on the left (on a
+narrow window, an entry in the menu) then opens the page at `#agents` and counts the sessions
+waiting on you. Stream-safe can also be switched on that page.
+
 | Key | Default | Effect |
 | --- | --- | --- |
 | `agents` | off | `true` = list every live agent session on its own (what `/api/agents` answers). See [the API page](api.md#agents). |

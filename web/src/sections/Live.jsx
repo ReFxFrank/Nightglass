@@ -125,6 +125,7 @@ function AgentCard({ s, data }) {
           {rows.map(([k, v]) => <div key={k} className="lv-kvr"><dt>{k}</dt><dd>{v}</dd></div>)}
         </dl>
       ) : null}
+      {data.agents && data.agents.enabled ? <a className="lv-more" href="#agents">See every agent</a> : null}
     </section>
   );
 }
