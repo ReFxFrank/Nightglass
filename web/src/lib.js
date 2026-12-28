@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { addDismissed, isDismissed } from './notices.js';
 import { effortLabel as effortName } from './effort.js';
 
@@ -694,7 +694,9 @@ export function useTheme() {
     if (mql.addEventListener) mql.addEventListener('change', on); else if (mql.addListener) mql.addListener(on);
     return () => { if (mql.removeEventListener) mql.removeEventListener('change', on); else if (mql.removeListener) mql.removeListener(on); };
   }, []);
-  return { pref, effective: pref === 'system' ? sys : pref, set: setPref };
+  // On the page before React renders: a picture painted from the tokens needs the new ones.
+  const set = useCallback((p) => { applyTheme(p); setPref(p); }, []);
+  return { pref, effective: pref === 'system' ? sys : pref, set };
 }
 
 // ---- graphics performance mode ----------------------------------------------------------

@@ -9,6 +9,12 @@
 - **The Agents page.** Turn it on under System → Integrations: an icon in the bar on the left
   counts the sessions waiting on you and opens a page of its own, waiting ones first. Rows keep
   their place while agents switch between working and thinking. The page loads only when opened.
+- **The Agent Office.** The same agents as a place: a quiet control room at night with a glass
+  room for each project and a desk for each session. Monitors show what an agent is doing, and
+  one that waits on you raises its hand under an amber light. Look at the whole floor or walk
+  through it, press N for the next waiting agent, or pick one from the list. It opens from the
+  Agents page, draws nothing while its tab is hidden, and stands still with reduced motion or
+  lite graphics. Its 3D code loads only when you open it, from your own PC.
 - **Stream-safe:** one setting swaps project names, titles, file names and tool names for
   neutral labels in every window at once.
 

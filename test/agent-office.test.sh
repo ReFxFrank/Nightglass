@@ -19,7 +19,9 @@
 #     still being created, a big fork, a locked file, an old rollout resumed
 #  M  the page's own rules (web/src/agents/model.js): steady order, words, times
 #  N  the built page in a browser (SKIP without Playwright + Chromium)
-# Ports: 5201 (server) + 5202 (phone listener), 5203 (N).
+#  O  seats and looks (web/src/office/plan.js)
+#  P  the office in a browser, drawn by the processor (SKIP like N)
+# Ports: 5201 (server) + 5202 (phone listener), 5203 (N, P).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TMP=$(mktemp -d)
@@ -295,9 +297,13 @@ async function start() {
   reg(P[6], '__proto__', 'busy', { cwd: '/work/__proto__' });
   ok((await req('/api/agents')).code === 200 && (await agents()).agents.length === 9, 'F: hostile names do no harm');
   fs.unlinkSync(CL + '/sessions/' + P[6] + '.json');
+  put('alpha', 'sess-old', [prompt(60, 'sess-old', A), tool(20, 'sess-old', A, 't1', 'Edit', { file_path: A + '/a.js' })]); // never in the registry: an older Claude Code
   const regs = fs.readdirSync(CL + '/sessions'); fs.renameSync(CL + '/sessions', CL + '/sessions-away');
   d = await agents();
-  ok(d.agents.length > 0 && d.agents.filter((x) => x.provider === 'claude').every((x) => x.source === 'transcript'), 'F: no registry at all: the transcripts decide', regs.length);
+  a = d.agents.filter((x) => x.provider === 'claude');
+  ok(a.length === 1 && a[0].source === 'transcript' && a[0].shortId === 'sess-old', 'F: nobody left in the registry: a session it never listed comes from its transcript, those that closed are gone', [regs.length, a.map((x) => x.shortId)]);
+  put('alpha', 'sess-a1', [prompt(60, 'sess-a1', A), tool(-7, 'sess-a1', A, 't1', 'Edit', { file_path: A + '/a.js' })]); a = (await agents()).agents.filter((x) => x.provider === 'claude');
+  ok(a.some((x) => x.shortId === 'sess-a1'), 'F: and one that writes again is back', a.map((x) => x.shortId));
   fs.renameSync(CL + '/sessions-away', CL + '/sessions');
 
   // ---- G ----
@@ -430,6 +436,42 @@ ok(M.stateWord(a('q', 'waiting', { waitingFor: 'question' })) === 'Needs your an
 ok(M.agentTime(a('q', 'working', { since: T0 }), T0 + 5) === null && M.agentTime(a('q', 'working', { turnSince: T0 }), T0 + 9e4).label === 'this turn', 'M: no turn start in the log, no time shown');
 ok([5e3, 185e3, 39e5, 1.9e8].map(M.shortDur).join() === '5s,3m,1h 05m,2d 4h', 'M: durations', [5e3, 185e3, 39e5, 1.9e8].map(M.shortDur));
 ok(M.headline({ total: 3, waiting: 1, working: 1, thinking: 0, idle: 1 }) === '1 agent is waiting on you' && M.headline({ total: 0 }) === 'No live agents', 'M: the headline');
+const sc = (x, late) => M.screenText(x, T0, late), act = (label, more) => ({ kind: 'edit', label, more: more || 0 });
+let z = sc(a('q', 'working', { turnSince: T0 - 3e4, action: act('Editing a.js', 2), subagents: 2, shortId: 'abcd1234' }));
+ok(z.name === 'proj' && z.sub === 'abcd1234' && z.line === 'Editing a.js + 2 more' && z.foot === 'this turn under a minute · 2 helpers', 'M: a monitor, working', z);
+z = sc(a('q', 'waiting', { since: T0 - 3e5, waitingFor: 'permission', title: 'Fix it', action: act('Running a command') }));
+ok(z.name === 'Fix it' && z.word === 'Waiting on you' && z.line === 'Running a command' && z.foot === 'waiting 5m', 'M: a monitor, waiting for permission', z);
+z = sc(a('q', 'waiting', { waitingFor: 'question', action: act('Asking you a question') }));
+ok(z.line === 'Needs your answer' && sc(a('q', 'idle'), true).word === 'Last seen', 'M: a monitor, waiting for an answer, and one from an old answer', z);
+
+// ---- O: seats and looks ----
+const P = await import(pathToFileURL(process.argv[2] + '/web/src/office/plan.js').href);
+const g = (id, p) => ({ id, project: p ? { id: p } : null });
+const seats = (plan) => { const o = {}; plan.rows.forEach((row, y) => row.forEach((r, x) => r.seats.forEach((s, i) => { if (s) o[s] = [y, x, i].join(); }))); return o; };
+const spots = (plan) => { const m = P.measure(plan), o = {}; for (const [k, d] of m.desks) o[k] = [d.x + m.w / 2, d.z + m.d / 2].map((v) => v.toFixed(3)).join(); return o; };
+const same = (x, y, ids2) => ids2.every((i) => x[i] === y[i]);
+let crowd = Array.from({ length: 11 }, (_, i) => g('a' + i, i === 10 ? null : 'p' + (i % 5))), plan = P.arrange(P.emptyPlan(), crowd), was = seats(plan);
+ok(Object.keys(was).length === 11 && plan.rows.flat().length === 6, 'O: a room a project, one for agents without a project, a seat for everybody', plan);
+ok(same(was, seats(P.arrange(plan, crowd.slice().reverse())), crowd.map((x) => x.id)), 'O: the same agents in another order keep their seats');
+let on = spots(plan), fewer = crowd.filter((_, i) => i !== 0 && i !== 3); plan = P.arrange(plan, fewer);
+ok(same(was, seats(plan), fewer.map((x) => x.id)) && same(on, spots(plan), fewer.map((x) => x.id)), 'O: nobody moves when others leave');
+let moves = 0; for (let k = 0; k < 40; k++) { // a big room empties, and random others: whoever stays keeps the very same place
+  const all = Array.from({ length: 24 }, (_, i) => g('r' + i, i < 6 ? 'big' : 'p' + (i * (k + 3)) % 9)), one = P.arrange(P.emptyPlan(), all), stay = all.filter((_, i) => i === 0 || (i > 5 && (i * 7 + k * 5) % 3)), x = spots(one), y = spots(P.arrange(one, stay));
+  moves += stay.filter((a) => x[a.id] !== y[a.id]).length;
+}
+ok(moves === 0, 'O: nor by a step on the floor, whoever leaves', moves);
+plan = P.arrange(plan, fewer.concat(g('n1', 'p0'), g('n2', 'new')));
+ok(same(was, seats(plan), fewer.map((x) => x.id)) && seats(plan).n1 === was.a0, 'O: nobody moves when others arrive, and an empty seat is used first', [was, seats(plan)]);
+crowd = fewer.concat(g('n1', 'p0'), g('n2', 'new')); was = seats(plan);
+const safe = crowd.map((x) => (x.project ? g(x.id, 'project-' + x.project.id) : x)), masked = P.arrange(plan, safe);
+ok(same(was, seats(masked), crowd.map((x) => x.id)) && masked.rows.flat().some((r) => r.key === 'project-new'), 'O: Stream-safe renames the rooms and moves nobody');
+const big = P.arrange(P.emptyPlan(), Array.from({ length: 60 }, (_, i) => g('b' + i, 'q' + (i * i) % 13))), geo = P.measure(big);
+const hit = (x, y) => Math.abs(x.x - y.x) < (x.w + y.w) / 2 - 0.01 && Math.abs(x.z - y.z) < (x.d + y.d) / 2 - 0.01;
+ok(geo.desks.size === 60 && !geo.rooms.some((x, i) => geo.rooms.some((y, j) => i < j && hit(x, y))) && geo.rooms.every((r) => Math.abs(r.x) + r.w / 2 <= geo.w / 2 && Math.abs(r.z) + r.d / 2 <= geo.d / 2), 'O: sixty agents: no room overlaps another or the walls', [geo.w, geo.d]);
+const d = Array.from(geo.desks.values()); ok(!d.some((x, i) => d.some((y, j) => i < j && Math.hypot(x.x - y.x, x.z - y.z) < 2.9)), 'O: and no desk another');
+ok(P.arrange(big, []).rows.length === 0, 'O: an empty office has no rooms');
+const looks = new Set(Array.from({ length: 200 }, (_, i) => JSON.stringify({ ...P.look('agent-' + i), beat: 0 })));
+ok(looks.size > 170 && JSON.stringify(P.look('x')) === JSON.stringify(P.look('x')), 'O: a look of its own for nearly everybody, the same one every time', looks.size);
 process.exit(failed);
 JS
 node "$TMP/m.mjs" "$ROOT" || RC=1
@@ -450,6 +492,7 @@ const [ROOT, T, PWMOD, CHROME] = process.argv.slice(2);
 let failed = 0;
 const ok = (c, m, extra) => { console.log((c ? 'PASS  ' : 'FAIL  ') + 'N: ' + m + (c || extra === undefined ? '' : '  -> ' + JSON.stringify(extra))); if (!c) failed = 1; };
 if (path.resolve(os.homedir()).toLowerCase() !== path.resolve(T + '/prof').toLowerCase()) { console.log('FAIL  os.homedir() is not the fake home: refusing to run'); process.exit(1); }
+try { await fetch('http://127.0.0.1:5203/api/health', { signal: AbortSignal.timeout(3000) }); console.log('FAIL  port 5203 is in use'); process.exit(1); } catch { /* free */ }
 const pw = await import(pathToFileURL(PWMOD).href), chromium = pw.chromium || pw.default.chromium;
 let br;
 try { br = await chromium.launch({ ...(CHROME ? { executablePath: CHROME } : {}), args: ['--no-sandbox', '--disable-gpu'] }); } catch (e) { console.log('SKIP  N: Chromium did not launch (' + String(e.message).split('\n')[0] + ')'); process.exit(0); }
@@ -542,6 +585,136 @@ await br.close(); srv.kill(); live.kill();
 process.exit(failed);
 JS
   node "$TMP/n.mjs" "$ROOT" "$T" "$PWMOD" "${PW_CHROMIUM:-$([ -x /opt/pw-browsers/chromium ] && echo /opt/pw-browsers/chromium)}" || RC=1
+
+# ---- P: the office, drawn by the processor (SwiftShader), never a graphics card ----
+cat > "$TMP/p.mjs" <<'JS'
+import { pathToFileURL } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+const [ROOT, T, PWMOD, CHROME] = process.argv.slice(2);
+let failed = 0;
+const ok = (c, m, extra) => { console.log((c ? 'PASS  ' : 'FAIL  ') + 'P: ' + m + (c || extra === undefined ? '' : '  -> ' + JSON.stringify(extra))); if (!c) failed = 1; };
+if (path.resolve(os.homedir()).toLowerCase() !== path.resolve(T + '/prof').toLowerCase()) { console.log('FAIL  os.homedir() is not the fake home: refusing to run'); process.exit(1); }
+try { await fetch('http://127.0.0.1:5203/api/health', { signal: AbortSignal.timeout(3000) }); console.log('FAIL  port 5203 is in use'); process.exit(1); } catch { /* free */ }
+const pw = await import(pathToFileURL(PWMOD).href), chromium = pw.chromium || pw.default.chromium;
+const SOFT = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
+const launch = (args) => chromium.launch({ ...(CHROME ? { executablePath: CHROME } : {}), args: ['--no-sandbox', '--disable-gpu', ...args] });
+let br;
+try { br = await launch(SOFT); } catch (e) { console.log('SKIP  P: Chromium did not launch (' + String(e.message).split('\n')[0] + ')'); process.exit(0); }
+const X = T + '/p', CL = X + '/claude', PORT = 5203, B = 'http://127.0.0.1:' + PORT + '/';
+for (const d of [X + '/home', CL + '/projects/p', CL + '/sessions']) fs.mkdirSync(d, { recursive: true });
+fs.writeFileSync(X + '/home/config.json', '{"agents":true}');
+const line = (o) => JSON.stringify(o) + '\n', iso = (ms) => new Date(Date.now() - ms).toISOString();
+// three live sessions in two folders
+const people = [['secret-client', 'busy'], ['secret-client', 'waiting'], ['other-client', 'idle']].map(([dir, status], i) => {
+  const live = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e3)'], { stdio: 'ignore' }), sid = String(i + 1).repeat(8) + '-3333-4444-5555-666677778888', cwd = X + '/' + dir;
+  fs.writeFileSync(CL + '/projects/p/' + sid + '.jsonl', line({ type: 'user', timestamp: iso(60000), sessionId: sid, cwd, message: { role: 'user', content: 'PLANTED prompt' } })
+    + line({ type: 'assistant', timestamp: iso(50000), sessionId: sid, cwd, message: { id: 'm' + i, role: 'assistant', model: 'claude-opus-5-6', content: [{ type: 'tool_use', id: 't' + i, name: 'Edit', input: { file_path: cwd + '/plan-x.js' } }], usage: { input_tokens: 10, output_tokens: 20 } } }));
+  const file = CL + '/sessions/' + live.pid + '.json', set = (st) => fs.writeFileSync(file, JSON.stringify({ pid: live.pid, sessionId: sid, cwd, status: st, statusUpdatedAt: Date.now() }));
+  set(status); return { live, set, end: () => { fs.unlinkSync(file); live.kill(); } };
+});
+const env = { ...process.env, BURNGLASS_HOME: X + '/home', CLAUDE_DIR: CL, CODEX_DIR: X + '/none', ANTIGRAVITY_DIR: X + '/none', PULSE_NO_TRAY_SPAWN: '1', PULSE_NO_STRIP_SPAWN: '1', PULSE_IMAGE_CHECK: 'off', PULSE_STARTUP_STUB: X + '/startup.json' };
+const srv = spawn(process.execPath, [ROOT + '/server.js', '--port', String(PORT), '--no-update-check', '--no-open'], { env, stdio: 'ignore' });
+const REAL = /secret-client|other-client|plan-x|PLANTED|11111111|22222222/;
+try {
+  for (let i = 0; i < 60; i++) { try { await fetch(B + 'api/health'); break; } catch { await new Promise((r) => setTimeout(r, 150)); } }
+  const ctx = await br.newContext({ viewport: { width: 1280, height: 800 } }), page = await ctx.newPage(), errs = [], got = [];
+  page.setDefaultTimeout(15000); page.on('pageerror', (e) => errs.push(e.message));
+  page.on('request', (r) => got.push(r.url()));
+  // everything painted on a canvas, every picture drawn, and whether it can be seen
+  await page.addInitScript(() => {
+    try { if (!localStorage.getItem('pulse-graphics')) localStorage.setItem('pulse-graphics', 'rich'); } catch (_) { /* about:blank */ }
+    const log = window.log = [], text = CanvasRenderingContext2D.prototype.fillText, clear = WebGL2RenderingContext.prototype.clear;
+    CanvasRenderingContext2D.prototype.fillText = function (t, ...r) { log.push('paint ' + t); return text.call(this, t, ...r); };
+    window.ctxs = new Set(); window.pics = 0;
+    WebGL2RenderingContext.prototype.clear = function (m) { if (!window.ctxs.has(this)) window.ctxs.add(this); window.pics++; if (log[log.length - 1] !== 'draw') log.push('draw'); return clear.call(this, m); };
+  });
+  const pics = (ms) => page.evaluate(async (t) => { const n = window.pics; await new Promise((r) => setTimeout(r, t)); return window.pics - n; }, ms);
+  const painted = () => page.evaluate(() => window.log.filter((l) => l !== 'draw').map((l) => l.slice(6)).join('|'));
+  await page.goto(B + '#agents'); await page.waitForSelector('.ag-card');
+  ok(!got.some((u) => /Office-/.test(u)), 'the 3D code is not loaded before the office is opened');
+  await page.getByRole('link', { name: 'Open the office' }).click(); await page.waitForSelector('.of-stage canvas'); await page.waitForTimeout(1200);
+  let t = await painted();
+  ok(got.some((u) => /Office-/.test(u)) && !got.some((u) => /api\/summary/.test(u)) && got.every((u) => u.startsWith(B) || u.startsWith('blob:') || u.startsWith('data:')), 'opened from Agents; no usage summary, nothing from outside', got.filter((u) => !u.startsWith(B)));
+  ok(/secret-client/.test(t) && /Editing plan-x\.js/.test(t) && /Waiting on you/.test(t) && !/PLANTED/.test(t), 'monitors show project, state, action and file name, never the prompt', t);
+  ok(await page.locator('.of-tags span').count() === 2 && await page.locator('.of-row').count() === 3 && /^\(1\) Agent Office/.test(await page.title()), 'a room a project, a list with everybody, the count in the title');
+  // the theme button: the picture changes with the page (a pixel of the empty corner)
+  const corner = async () => { const p = await page.screenshot({ clip: { x: 1270, y: 740, width: 2, height: 2 } }); return page.evaluate(async (b) => { const i = new Image(); i.src = 'data:image/png;base64,' + b; await i.decode(); const c = document.createElement('canvas').getContext('2d'); c.drawImage(i, 0, 0); return c.getImageData(0, 0, 1, 1).data[0]; }, p.toString('base64')); };
+  const lit = {}; for (let i = 0; i < 2; i++) { const b = page.getByRole('button', { name: /^Switch to/ }), to = (await b.getAttribute('aria-label')).split(' ').pop(); await b.click(); await page.waitForTimeout(400); lit[to] = await corner(); }
+  ok(lit.light > 180 && lit.dark < 60, 'the theme button repaints the office in the theme it switches to', lit);
+  // how often it draws
+  const calm = await pics(2000); ok(calm > 4 && calm <= 28, 'nobody at the controls: small movements only, about 12 pictures a second', calm);
+  const hide = (h) => page.evaluate((v) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => v }); document.dispatchEvent(new Event('visibilitychange')); }, h);
+  await hide(true); const off = await pics(1200); await hide(false); ok(off === 0, 'a hidden tab draws nothing', off);
+  await page.waitForFunction(() => !document.querySelector('.of-stage.veiled')); await page.getByRole('button', { name: 'Keys and movement' }).click();
+  await page.getByRole('switch', { name: 'Small movements' }).click(); await page.waitForTimeout(400); const still = await pics(1500);
+  ok(still <= 1, 'small movements off: it draws only when something changes', still); await page.keyboard.press('Escape');
+  // keys
+  await page.locator('.of-stage canvas').focus(); await page.keyboard.press('n'); await page.waitForSelector('.of-focus');
+  ok(/Needs your permission|Waiting on you/.test(await page.locator('.of-focus').innerText()), 'N opens the waiting agent in a readable panel');
+  const view = () => page.evaluate(() => document.querySelector('.of-bar [aria-checked="true"]').textContent), n0 = await page.evaluate(() => window.pics);
+  await page.keyboard.press('v'); ok(await view() === 'Walk' && await page.locator('.of-dir').count() === 0, 'V goes for a walk, and the list makes room');
+  await page.keyboard.down('w'); await page.waitForTimeout(400); await page.keyboard.up('w'); ok(await page.evaluate(() => window.pics) > n0, 'W walks');
+  await page.keyboard.down('q'); const per = await page.evaluate(() => new Promise((res) => { const n = window.pics; let i = 0; const k = () => { if (++i < 60) requestAnimationFrame(k); else res((window.pics - n) / i); }; requestAnimationFrame(k); })); await page.keyboard.up('q');
+  ok(per > 0.5 && per < 1.15, 'turning past desks: one picture a frame, never two loops', per);
+  await page.keyboard.press('Escape'); const a1 = await page.locator('.of-focus').count(); await page.keyboard.press('Escape'); const a2 = await view(); await page.keyboard.press('Escape'); await page.waitForSelector('.agents-page');
+  ok(a1 === 0 && a2 === 'Overview', 'Escape: the panel, then the walk, then back to Agents', [a1, a2]);
+  ok(await page.evaluate(() => window.ctxs.size > 0 && Array.from(window.ctxs).every((c) => c.isContextLost()) && !document.querySelector('canvas')) && await pics(700) === 0, 'closed: the graphics memory is given back and nothing is drawn');
+  // the list alone, from the keyboard
+  await page.goto(B + '#office'); const row = page.locator('.of-row').nth(1); await row.focus(); await page.keyboard.press('Enter'); await page.waitForSelector('.of-focus'); await page.waitForTimeout(200);
+  const inPanel = await page.evaluate(() => document.activeElement.classList.contains('of-focus')); await page.keyboard.press('Escape');
+  ok(inPanel && await row.evaluate((el) => el === document.activeElement), 'from the list: Enter moves to the panel, Escape back to the same row');
+  // stream-safe: from the click on, no real name is painted, and the picture is
+  // only seen again once it was drawn with the new names
+  await page.waitForTimeout(800); await page.evaluate(() => { window.log.length = 0; window.first = null; const s = document.querySelector('.of-stage'); let gone = false;
+    const look = () => { const v = getComputedStyle(s).visibility; if (v === 'hidden') gone = true; else if (gone && !window.first) window.first = window.log.slice(); requestAnimationFrame(look); }; look(); });
+  let go; const held = new Promise((r) => { go = r; }); await page.route('**/api/agents/settings', async (r) => { await held; await r.continue(); });
+  await page.getByRole('switch', { name: 'Stream-safe' }).click(); await page.waitForTimeout(60);
+  ok(await page.evaluate(() => getComputedStyle(document.querySelector('.of-stage canvas')).visibility) === 'hidden', 'stream-safe: the picture goes before the server has answered');
+  await page.waitForTimeout(300); go(); await page.waitForFunction(() => window.first); await page.waitForTimeout(1700);
+  const first = await page.evaluate(() => window.first); t = await painted();
+  ok(!REAL.test(t) && first.includes('paint Project A') && first.includes('paint Project B') && first[first.length - 1] === 'draw', 'and comes back with neutral names only', first);
+  ok(!REAL.test(await page.evaluate(() => document.title + document.body.outerHTML)), 'and no real name is left on the page');
+  const box = () => page.evaluate(() => sessionStorage.getItem('pulse-office-plan')); ok(!/client|Project/.test(await box()), 'the saved seats hold no names', await box());
+  // a hidden tab keeps asking in this mode, and still draws nothing
+  await hide(true); await page.waitForTimeout(150); const p0 = await page.evaluate(() => window.pics); people[2].set('busy'); await page.waitForFunction(() => document.querySelectorAll('.of-row.idle').length === 0);
+  ok(await page.evaluate(() => window.pics) === p0, 'stream-safe in a hidden tab: a change is not drawn'); people[2].set('idle'); await page.waitForFunction(() => document.querySelectorAll('.of-row.idle').length === 1); await hide(false); await page.waitForFunction(() => !document.querySelector('.of-stage.veiled'));
+  // coming and going
+  const ids = JSON.parse(await box()).rows.flat().map((r) => r.seats); people[2].end(); await page.waitForFunction(() => document.querySelectorAll('.of-tags span').length === 1, null, { timeout: 9000 });
+  const seat = async () => { const p = JSON.parse(await box()).rows.flat()[0].seats; return p; }, mine = ids[0].slice();
+  ok(JSON.stringify(await seat()) === JSON.stringify(mine), 'an ended session leaves, the others keep their seats', [mine, await seat()]);
+  people[1].end(); await page.waitForFunction(() => document.querySelectorAll('.of-row').length === 1, null, { timeout: 9000 }); await page.reload(); await page.waitForSelector('.of-tags span');
+  ok(JSON.stringify(await seat()) === JSON.stringify([null, mine[1]]), 'over a reload too, beside an empty desk', [mine, await seat()]);
+  people[0].set('waiting'); const t0 = Date.now(); await page.waitForFunction(() => document.querySelectorAll('.of-row.waiting').length === 1); ok(Date.now() - t0 < 2600, 'a new state is there within ~2 s', Date.now() - t0);
+  for (const w of [320, 380, 1024, 3840]) { await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(200); const o = await page.evaluate(() => { const b = document.querySelector('.of-bar').getBoundingClientRect(); return document.documentElement.scrollWidth <= document.documentElement.clientWidth && b.left >= 0 && b.right <= innerWidth && document.querySelector('.of-bar').scrollWidth <= document.querySelector('.of-bar').clientWidth; }); ok(o, w + ' px: everything within the window'); }
+  await page.setViewportSize({ width: 600, height: 800 }); await page.getByRole('button', { name: /show the list/ }).click(); await page.waitForTimeout(200); await page.setViewportSize({ width: 1280, height: 800 }); await page.waitForTimeout(200); await page.locator('.of-stage canvas').focus(); await page.keyboard.press('v');
+  ok(await view() === 'Walk', 'a window made wider with the list open: the keys still work'); await page.keyboard.press('v');
+  // the graphics card takes its memory back
+  await page.evaluate(() => { const c = document.querySelector('.of-stage canvas'); c.getContext('webgl2').getExtension('WEBGL_lose_context').loseContext(); });
+  ok(await page.getByText('The office stopped drawing').waitFor().then(() => true, () => false), 'a lost graphics context is explained, with a way to Agents');
+  const n1 = await page.evaluate(() => window.pics); await page.getByRole('button', { name: 'Try again' }).click(); await page.waitForSelector('.of-tags span'); ok(await page.evaluate(() => window.pics) > n1, 'and it can be tried again');
+  for (let i = 0; i < 6; i++) { await page.evaluate(() => { location.hash = '#agents'; }); await page.waitForSelector('.agents-page'); await page.evaluate(() => { location.hash = '#office'; }); await page.waitForSelector('.of-stage canvas'); }
+  ok(await page.evaluate(() => document.querySelectorAll('canvas').length === 1 && Array.from(window.ctxs).filter((c) => !c.isContextLost()).length <= 1), 'opened and closed six more times: never more than one context');
+  await page.evaluate(() => localStorage.removeItem('pulse-office-still')); await page.reload(); await page.waitForSelector('.of-tags span'); await page.waitForTimeout(700); ok(await pics(1500) > 4, 'small movements are on again, so the next two mean something');
+  await page.evaluate(() => localStorage.setItem('pulse-graphics', 'lite')); await page.reload(); await page.waitForSelector('.of-tags span'); await page.waitForTimeout(700); const lite = await pics(1500);
+  ok(lite <= 1, 'lite graphics: a still picture', lite);
+  await page.evaluate(() => localStorage.setItem('pulse-graphics', 'rich')); await page.emulateMedia({ reducedMotion: 'reduce' }); await page.reload(); await page.waitForSelector('.of-tags span'); await page.waitForTimeout(700); const red = await pics(1500);
+  ok(red <= 1, 'reduced motion: a still picture', red);
+  // somebody leaves while names are shown: the desk they leave has none on it
+  await page.emulateMedia({ reducedMotion: 'no-preference' });   await fetch(B + 'api/agents/settings', { method: 'POST', headers: { 'X-Pulse': '1', 'Content-Type': 'application/json' }, body: '{"streamSafe":false}' }); await page.waitForFunction(() => /secret-client/.test(document.querySelector('.of-tags').textContent)); await page.waitForTimeout(2500);
+  await page.evaluate(() => { window.log.length = 0; const c = CanvasRenderingContext2D.prototype, f = c.fillRect; window.wiped = 0; c.fillRect = function (...a) { if (this.canvas.width === 768) window.wiped++; return f.apply(this, a); }; });
+  people[0].end(); await page.waitForFunction(() => document.querySelectorAll('.of-row').length === 0, null, { timeout: 9000 }); await page.waitForTimeout(150);
+  ok(await page.evaluate(() => window.wiped > 0) && !REAL.test(await painted()), 'an agent on its way out: its nameplate and monitor go blank at once', await painted());
+  ok(errs.length === 0, 'no page errors', errs);
+  await br.close(); br = await launch(['--disable-3d-apis']); const bare = await (await br.newContext()).newPage(); await bare.goto(B + '#office');
+  ok(await bare.getByText('This browser can’t draw the office').waitFor({ timeout: 9000 }).then(() => true, () => false) && await bare.getByRole('link', { name: 'Open Agents' }).count() === 1, 'no WebGL: said plainly, with a link to Agents');
+} catch (e) { ok(false, 'ran to the end', String(e.message).split('\n').slice(0, 2).join(' ')); }
+await br.close(); srv.kill(); for (const p of people) p.live.kill();
+process.exit(failed);
+JS
+  node "$TMP/p.mjs" "$ROOT" "$T" "$PWMOD" "${PW_CHROMIUM:-$([ -x /opt/pw-browsers/chromium ] && echo /opt/pw-browsers/chromium)}" || RC=1
 fi
 echo "---- exit $RC"
 exit $RC

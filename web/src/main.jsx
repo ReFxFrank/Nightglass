@@ -7,8 +7,9 @@ import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 // Here, not in the page's own chunk: Vite never asks again for a stylesheet that
-// failed once, and this one hides names (.veil).
+// failed once, and these hide names (.veil).
 import './agents/Agents.css';
+import './office/Office.css';
 import { BRAND, requestRefresh } from './lib.js';
 import { Btn } from './ui.jsx';
 
@@ -63,7 +64,10 @@ window.addEventListener('hashchange', stripPairingFromUrl);
 // Pages of their own, each loaded when it is opened. They stand beside App, not
 // inside it: opening one ends the dashboard's polling, and none of its data is
 // ever on screen there.
-const PAGES = { '#agents': { load: () => import('./agents/Agents.jsx'), Page: null } };
+const PAGES = {
+  '#agents': { load: () => import('./agents/Agents.jsx'), Page: null },
+  '#office': { load: () => import('./office/Office.jsx'), Page: null },
+};
 function pageFor(hash) {
   const p = PAGES[hash];
   return p ? p.Page || (p.Page = lazy(p.load)) : null;

@@ -1,0 +1,179 @@
+// =============================================================================
+// agents/parts.jsx — what the Agents page and the office both show: the card,
+// the counts, the Stream-safe switch with its question, and the whole-page
+// states (off, no answer, a phone).
+// =============================================================================
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { BRAND, clockTime, money, prettyModel, tokens } from '../lib.js';
+import { Btn, EffortLabel, Empty, Switch, WarnBar, cx } from '../ui.jsx';
+import { Icon } from '../icons.jsx';
+import { FamilyMark, ModelLogo } from '../logos.jsx';
+import { actionText, agentHeading, agentTime, providerName, quietFor, shortDur, stateWord } from './model.js';
+
+export const STATE_ICON = { waiting: 'hand', working: 'terminal', thinking: 'dots', idle: 'rest' };
+const FAMILY = { claude: 'claude', codex: 'openai', antigravity: 'google' };
+export const lower = (s) => s[0].toLowerCase() + s.slice(1);
+
+export function Whole({ icon, title, action, children }) {
+  return <div className="panel ag-whole"><Empty icon={icon} title={title} action={action}>{children}</Empty></div>;
+}
+
+// The whole-page state for useAgents()'s answer, or null when there are agents
+// to show (or none live).
+export function gate({ blocked, data, error, veil, ready, late }, turnOn) {
+  if (blocked) {
+    return (
+      <Whole icon="agents" title="Agents stays on your PC" action={<Btn href="#" icon="left">Back to the dashboard</Btn>}>
+        A phone can’t open this page.
+      </Whole>
+    );
+  }
+  if (!data) {
+    return error ? (
+      <Whole icon="alert" title={`Can’t reach ${BRAND}`}>Is it running on this PC? Trying again on its own.</Whole>
+    ) : <Whole icon="agents" title="Looking for live agents…" />;
+  }
+  if (!data.enabled) {
+    return (
+      <Whole icon="agents" title="Agents is off" action={<Btn variant="primary" onClick={turnOn}>Turn on Agents</Btn>}>
+        Turn it on to see every live Claude Code, Codex and Antigravity session here, and which ones are waiting on you.
+        It reads the logs those tools already keep and shows a tool and a file name, never your prompts.
+      </Whole>
+    );
+  }
+  if ((veil || !ready) && late) {
+    return (
+      <Whole icon="hide" title={`Can’t reach ${BRAND}`}>
+        Names stay hidden until it answers, in case Stream-safe was turned on in another window. Trying again on its own.
+      </Whole>
+    );
+  }
+  return ready ? null : <Whole icon="agents" title="Looking for live agents…" />;
+}
+
+// Saving a setting, and the question before real names come back.
+export function useSafe({ data, set }) {
+  const [ask, setAsk] = useState(false);
+  const [fail, setFail] = useState(null);
+  const ref = useRef(null);
+  const safe = !!(data && data.streamSafe);
+  useEffect(() => { if (!safe) setAsk(false); }, [safe]); // answered in another window
+  async function save(patch) {
+    setFail(null); setAsk(false);
+    try { await set(patch); } catch (e) { setFail(e.message); }
+  }
+  const onSafe = (next) => (next ? save({ streamSafe: true }) : setAsk(true));
+  // the question goes with its buttons: the keyboard returns to the switch
+  const answer = (show) => { if (ref.current) ref.current.focus(); if (show) save({ streamSafe: false }); else setAsk(false); };
+  return { safe, ask: ask && safe, fail, ref, save, onSafe, answer, dismiss: () => setFail(null) };
+}
+export function SafeSwitch({ names }) {
+  return (
+    <label className={cx('ag-safe', names.safe && 'on')} title="Replaces every project, title and file name with a neutral label, in every Agents window at once">
+      <Icon name="hide" size={14} /><span>Stream-safe</span>
+      <Switch ref={names.ref} checked={names.safe} onChange={names.onSafe} label="Stream-safe" />
+    </label>
+  );
+}
+export function SafeQuestion({ names }) {
+  const id = useId();
+  return (
+    <>
+      {names.ask ? (
+        <div role="alertdialog" aria-label="Stream-safe" aria-describedby={id} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); names.answer(false); } }}>
+          <WarnBar icon="hide" action={(
+            <span className="ag-ask">
+              <Btn size="sm" onClick={() => names.answer(true)}>Show names</Btn>
+              <Btn size="sm" variant="primary" autoFocus onClick={() => names.answer(false)}>Keep hidden</Btn>
+            </span>
+          )}>
+            <span id={id}>Show real project and file names in every Agents window, OBS included?</span>
+          </WarnBar>
+        </div>
+      ) : null}
+      {names.fail ? <WarnBar tone="crit" action={<Btn size="sm" variant="ghost" onClick={names.dismiss}>Dismiss</Btn>}>Couldn’t save that: {names.fail}</WarnBar> : null}
+    </>
+  );
+}
+export function LateBar({ error, at }) {
+  return (
+    <WarnBar>
+      {error ? `Can’t reach ${BRAND}` : 'No fresh answer'}. Showing what was live at {clockTime(at)}; trying again on its own.
+    </WarnBar>
+  );
+}
+
+export function Counts({ n }) {
+  return (
+    <dl className="ag-counts">
+      {[['waiting', 'Waiting'], ['working', 'Working'], ['thinking', 'Thinking'], ['idle', 'Idle']].map(([k, word]) => (
+        <div key={k} className={cx('ag-count', k, !n[k] && 'zero')}>
+          <dt><Icon name={STATE_ICON[k]} size={14} />{word}</dt>
+          <dd>{n[k]}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+// `refocus` (Agents.jsx only) keeps the keyboard on a card that changes list.
+export function AgentCard({ a, now, late, open, onToggle, refocus }) {
+  const btn = useRef(null);
+  useLayoutEffect(() => {
+    if (refocus && refocus.current === a.id && btn.current) btn.current.focus({ preventScroll: true });
+    const el = btn.current;
+    return () => { if (refocus && el && document.activeElement === el) refocus.current = a.id; };
+  }, [!(a.detail && (a.detail.command || a.detail.reply))]); // eslint-disable-line react-hooks/exhaustive-deps
+  const boxId = useId();
+  const name = agentHeading(a);
+  const time = agentTime(a, now);
+  const quiet = quietFor(a, now);
+  const doing = a.state === 'waiting' && a.waitingFor !== 'permission' ? null : actionText(a, now);
+  const sub = [a.title && a.title !== name ? a.title : null, a.worktree].filter(Boolean);
+  const effort = a.ultracode ? 'ultracode' : a.effort;
+  const more = a.detail && (a.detail.command || a.detail.reply) ? a.detail : null;
+  const line = doing || (quiet ? `No activity for ${shortDur(quiet)}`
+    : a.state === 'idle' && a.lastActivity && !(time && Math.abs(now - a.lastActivity - time.ms) < 60000) ? `Last active ${shortDur(Math.max(0, now - a.lastActivity))} ago` : null);
+  return (
+    <li className={cx('ag-card', a.state, late && 'late')}>
+      <div className="ag-row">
+        <span className="ag-ic" aria-hidden="true"><Icon name={STATE_ICON[a.state] || 'rest'} size={20} /></span>
+        <div className="ag-who">
+          <h4 title={name}>{name}</h4>
+          <p className="mmeta">
+            <FamilyMark family={FAMILY[a.provider]} size={12} title="" />
+            <span className="ag-sub" title={sub.join(' · ') || undefined}>{sub.join(' · ')}</span>
+            {sub.length ? <span className="ag-dot" aria-hidden="true">·</span> : null}
+            <span className="ag-prov">{providerName(a.provider)}</span>
+            {a.shortId ? <span className="ag-id">{a.shortId}</span> : null}
+          </p>
+        </div>
+        <div className="ag-do">
+          <b>{stateWord(a)}</b>
+          {line ? <span title={line}>{line}</span> : null}
+        </div>
+        <div className="ag-time">
+          {time ? <><b>{shortDur(time.ms)}</b><span>{time.label}</span></> : null}
+        </div>
+        <div className="ag-model">
+          {a.model ? <span className="ag-m"><ModelLogo model={a.model} size={14} title="" /><span title={a.model}>{prettyModel(a.model) || a.model}</span></span> : <span className="muted">Model not known yet</span>}
+          {effort ? <EffortLabel level={effort} /> : null}
+        </div>
+        <div className="ag-extra">
+          {a.subagents ? <span className="ag-help"><Icon name="layers" size={14} />{a.subagents} {a.subagents === 1 ? 'helper' : 'helpers'}</span> : null}
+          {a.usage ? <span className="ag-cost" title={`${tokens(a.usage.tokens)} tokens, as of ${clockTime(a.usage.asOf)}`}>{money(a.usage.cost)}</span> : null}
+        </div>
+        {more ? (
+          <Btn ref={btn} size="sm" variant="ghost" className="ag-open" icon={open ? 'up' : 'down'} aria-expanded={open} aria-controls={boxId}
+            aria-label={`${open ? 'Hide' : 'Show'} the command and reply of ${name}`} title={open ? 'Hide the command and reply' : 'Show the command and reply'} onClick={() => onToggle(a.id)} />
+        ) : null}
+      </div>
+      {more && open ? (
+        <div className="ag-detail" id={boxId}>
+          {more.command ? <><span className="mlabel">Command</span><pre>{more.command}</pre></> : null}
+          {more.reply ? <><span className="mlabel">Latest reply</span><p>{more.reply}</p></> : null}
+        </div>
+      ) : null}
+    </li>
+  );
+}

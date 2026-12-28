@@ -87,6 +87,12 @@ waiting on you. Stream-safe can also be switched on that page.
 | `agentsStreamSafe` | off | `true` = neutral labels instead of project names, titles, file and tool names, for every window on this PC at once. The server applies it, so a real name never reaches a page that may be on a stream. |
 | `agentsDetail` | off | `true` = also show the running command and the latest reply, cut short, and hidden where a password or key may be in them. Kept in memory only. Stream-safe wins over it. |
 
+**The Agent Office** (`#office`, opened from the Agents page) shows the same sessions as a 3D
+office, with a room for each project. It needs a browser with WebGL; without it the page says so
+and links back to Agents. Press **?** there for the keys. It has no settings in `config.json`.
+The browser keeps two things: whether you turned its small movements off, and, until the tab is
+closed, who sits where (shortened ids only, no names).
+
 ### Discord Rich Presence
 
 See [Discord Rich Presence](discord.md).

@@ -477,4 +477,6 @@ Nightglass Strip is ported from [openusage-windows](https://github.com/CheesyPoo
 (MIT, see [`strip/LICENSE-openusage`](strip/LICENSE-openusage)); their strip design is
 excellent. The Discord Clawd GIFs are rendered from
 [clawd-tank](https://github.com/marciogranzotto/clawd-tank) (MIT, see
-[`LICENSE-clawd-tank.txt`](.github/assets/discord/LICENSE-clawd-tank.txt)).
+[`LICENSE-clawd-tank.txt`](.github/assets/discord/LICENSE-clawd-tank.txt)). The Agent Office is
+drawn with [three.js](https://threejs.org) (MIT, see
+[`LICENSE-three.txt`](web/src/office/LICENSE-three.txt)).

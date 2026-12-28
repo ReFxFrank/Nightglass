@@ -52,6 +52,11 @@ settings change that:
   labels and turns commands and replies off. The server does it, so a real name never reaches
   the page. Models, times and spend stay visible, and the rest of the dashboard is not masked.
 
+The **Agent Office** draws the same answer in 3D and knows nothing more than the Agents page. Its
+code comes with Nightglass and is served from your own PC; it loads no fonts, models or pictures from
+anywhere. When Stream-safe is switched on, the picture is hidden at once and comes back only after it
+has been redrawn with neutral names.
+
 `/api/agents` is never answered to a phone.
 
 Nightglass never writes, moves or deletes anything in those places. The status-line and

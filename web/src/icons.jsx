@@ -40,6 +40,7 @@ const PATHS = {
   close: <path d="M4 4l8 8M12 4l-8 8" />,
 
   agents: <><rect x="2.5" y="5" width="11" height="8.5" rx="2.4" /><path d="M8 5V2.4M1 8.5v2M15 8.5v2" /><circle cx="5.9" cy="9" r="1" {...F} /><circle cx="10.1" cy="9" r="1" {...F} /></>,
+  office: <><rect x="2" y="2.5" width="12" height="11" rx="1.6" /><path d="M8 2.5v3.8M2 9h3.6M14 9h-3.6M8 13.5v-1.6" /></>,
 
   // actions
   download: <path d="M8 2v8M4.6 6.8L8 10.2l3.4-3.4M2.5 13.5h11" />,

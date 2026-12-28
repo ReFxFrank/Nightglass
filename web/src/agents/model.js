@@ -97,3 +97,22 @@ export function headline(n) {
   if (busy) return busy === n.total ? (busy === 1 ? '1 agent at work' : `All ${busy} agents at work`) : `${busy} of ${n.total} agents at work`;
   return n.total === 1 ? '1 agent, idle' : `All ${n.total} agents idle`;
 }
+
+// ---- the office: what stands on an agent's monitor and nameplate -------------
+// No seconds here: a monitor changes once a minute, or when something happens.
+const since = (ms) => (ms < 60000 ? 'under a minute' : shortDur(ms));
+export function screenText(a, now, late) {
+  const time = agentTime(a, now), quiet = quietFor(a, now);
+  const asks = a.state === 'waiting' && a.waitingFor !== 'permission';
+  const did = a.action ? a.action.label + (a.action.more > 0 && a.action.kind !== 'helper' ? ` + ${a.action.more} more` : '') : '';
+  const foot = [
+    time ? (a.state === 'waiting' ? 'waiting ' : a.state === 'idle' ? 'for ' : 'this turn ') + since(time.ms) : '',
+    a.subagents ? a.subagents + (a.subagents === 1 ? ' helper' : ' helpers') : '',
+  ].filter(Boolean).join(' · ');
+  return {
+    name: a.title || agentHeading(a), sub: a.shortId || '', state: a.state, late: !!late,
+    word: late ? 'Last seen' : a.state === 'waiting' ? STATE_WORD.waiting : stateWord(a),
+    line: a.state === 'waiting' ? (asks || !did ? stateWord(a) : did) : a.state === 'idle' ? '' : did || (quiet ? 'Nothing for ' + shortDur(quiet) : ''),
+    foot,
+  };
+}

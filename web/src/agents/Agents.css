@@ -4,7 +4,7 @@
    only repeats it (--warn waiting, --good at work, as in the Live panel).
    Cards fill the width: as many columns of ≥820 px as fit, never a dead band.
    ============================================================================= */
-.agents-page .ag-top {
+.ag-top {
   position: sticky; top: 0; z-index: 20; min-height: var(--topbar-h); display: flex; align-items: center; gap: var(--sp-3);
   padding: 0 var(--gutter); background: var(--bg); border-bottom: 1px solid var(--line); min-width: 0;
 }
@@ -24,6 +24,7 @@
 .ag-head { font: var(--fw-med) var(--fs-3xl)/var(--lh-3xl) var(--font-display); letter-spacing: -.025em; min-width: 0; }
 .ag-head:focus { outline: none; }
 .ag-head.warn { color: var(--warn); }
+.ag-side { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0; }
 .ag-counts { display: flex; margin: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); min-width: 0; }
 .ag-count { padding: 10px 18px; min-width: 104px; }
 .ag-count + .ag-count { border-left: 1px solid var(--line); }
@@ -106,10 +107,10 @@
   .ag-wm { display: none; }
 }
 @media (max-width: 760px) {
-  .agents-page .ag-top { gap: 10px; }
+  .ag-top { gap: 10px; }
   .ag-top .ag-exp, .ag-top .tb-ref { display: none; }
   .ag-head { font-size: 22px; line-height: 28px; }
-  .ag-counts { width: 100%; }
+  .ag-side, .ag-counts { width: 100%; }
   .ag-count { flex: 1; min-width: 0; padding: 9px 10px; }
   .ag-count dt .ic { display: none; }
 }

@@ -5727,13 +5727,13 @@ function buildSummary(sourceFilter, opts) {
   }
   payload.sourceFilter = appliedFilter;
   // What the agent is doing right now (not source-scoped: it's live state).
-  const live = liveSessionStates(conv, now);
+  const registry = claudeLiveRegistry(now), live = liveSessionStates(conv, now, registry);
   payload.agentState = computeAgentState(live);
   // The Agents view (opt-in): its settings and how many sessions are in each
   // state. No names: those are only ever in /api/agents.
   const agentsSet = agentsSettings();
   if (agentsSet.enabled && !sourceFilter) noteAgentUsage(entries, now);
-  payload.agents = Object.assign(agentsSet, { counts: agentsSet.enabled ? agentCounts(distinctSessions(live.states)) : null });
+  payload.agents = Object.assign(agentsSet, { counts: agentsSet.enabled ? agentCounts(agentStates(live.states, registry, now)) : null });
   if (payload.activeNow) {
     const byP = payload.agentState && payload.agentState.subagentsByProvider;
     payload.activeNow.subagents = (byP && byP[payload.activeNow.provider]) || 0;
@@ -12503,6 +12503,7 @@ function agentsPayload() {
   const base = { ok: true, version: PULSE_VERSION, enabled: set.enabled, streamSafe: set.streamSafe, detail: set.detail };
   if (!set.enabled) {
     if (agentTails.size || agentsMemo.payload) resetAgents(); // off: nothing is kept
+    agentRegistered.clear();
     return Object.assign(base, { now: Date.now(), complete: true, counts: null, agents: [] });
   }
   const now = Date.now();
@@ -12529,7 +12530,7 @@ function agentsPayload() {
   try { agentAntigravityConvs(conv, now); } catch (_) { /* mid-write: next time */ }
   const live = liveSessionStates(conv, now, reg);
   const titles = agentKeep('titles', now, 3000, readDesktopTitles);
-  const agents = distinctSessions(live.states)
+  const agents = agentStates(live.states, reg, now)
     .filter((s) => !pending.has(s.sid))
     .map((s) => agentRow(s, tails.get(s.sid), Object.prototype.hasOwnProperty.call(titles, s.sid) ? titles[s.sid] : null, set))
     .sort((a, b) => LIVE_STATE_RANK[b.state] - LIVE_STATE_RANK[a.state] || (a.id < b.id ? -1 : 1));
@@ -12538,6 +12539,19 @@ function agentsPayload() {
   });
   agentsMemo = { at: now, key, payload };
   return payload;
+}
+// The states the Agents list shows. When the last Claude session closes, its
+// registry is empty and liveSessionStates falls back to the transcripts, which
+// would list closed sessions for another 15 minutes. One this server has seen in
+// the registry and that wrote nothing since it left it has ended.
+const agentRegistered = new Map(); // session id -> last seen in the registry
+function agentStates(states, reg, now) {
+  for (const r of reg) { agentRegistered.delete(r.sessionId); agentRegistered.set(r.sessionId, now); }
+  while (agentRegistered.size > 1000) agentRegistered.delete(agentRegistered.keys().next().value);
+  return distinctSessions(states).filter((s) => {
+    const seen = s.provider === 'claude' && s.source === 'transcript' ? agentRegistered.get(s.sid) : undefined;
+    return seen === undefined || (!!s.conv && Math.max(s.conv.ts || 0, s.conv.sideTs || 0) > seen + 5000);
+  });
 }
 function agentCounts(list) {
   const n = { total: list.length, waiting: 0, working: 0, thinking: 0, idle: 0 };

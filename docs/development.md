@@ -46,7 +46,7 @@ folder and mock provider servers on localhost (`test/mocks/`). It needs only Nod
 | Path | What it is |
 | --- | --- |
 | `server.js` | The whole backend: parsers, pricing, aggregation, meters, Discord, HTTP, updates, background mode. Zero runtime dependencies. |
-| `web/` | The React frontend (Vite + React, no UI kit): `src/App.jsx` is the frame, `src/sections/` holds one file per dashboard section, `src/styles.css` the design tokens. The built output in `web/dist` is committed and served. |
+| `web/` | The React frontend (Vite + React, no UI kit): `src/App.jsx` is the frame, `src/sections/` holds one file per dashboard section, `src/styles.css` the design tokens, `src/agents/` and `src/office/` the Agents and Agent Office pages (loaded only when opened; the office is drawn with three.js, a build-time package). The built output in `web/dist` is committed and served. |
 | `strip/` | Nightglass Strip, the C# / WebView2 taskbar companion (build-time only; ported from openusage-windows, see `strip/LICENSE-openusage`). |
 | `build/make-exe.mjs` · `build/installer.iss` · `build/brand/` | Single-executable packaging (Node SEA, Nightglass icon on Windows) · the Inno Setup script for `NightglassSetup.exe` · the `.ico` (`nightglass.ico`). |
 | `build/check-release-slug.mjs` | The release guard: fails the build unless the repo slug baked into `server.js` (update check, reach counters, strip refresh, Discord art links) is the repository the release is built in. See below. |
